@@ -1,0 +1,5 @@
+supabase/
+*.md
+.idea/
+.claude/
+.env.local

@@ -19,7 +19,7 @@ const CACHE_MS = 5 * 60 * 1000;
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const ANON = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
 // Sites allowed to call this from a browser. Add the new address here if the site moves.
-const ORIGINS = (Deno.env.get("ALLOWED_ORIGINS") ?? "https://mjean1968.github.io,http://localhost:8765").split(",").map((o) => o.trim());
+const ORIGINS = (Deno.env.get("ALLOWED_ORIGINS") ?? "https://lectern-secplus.vercel.app,https://mjean1968.github.io,http://localhost:8765").split(",").map((o) => o.trim());
 
 function corsFor(req: Request) {
   const o = req.headers.get("Origin") ?? "";
