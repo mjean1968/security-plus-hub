@@ -477,3 +477,6 @@ body.has-player #view { padding-bottom: 120px; }
   .chatpanel { right: 12px; left: 12px; width: auto; bottom: calc(76px + env(safe-area-inset-bottom)); height: calc(100vh - 110px); }
 }
 @media print { .lessonbar, .chatfab, .chatpanel { display: none !important; } }
+.voicebox { display: grid; gap: 6px; max-width: 360px; }
+.voicebox select { background: var(--card2); color: var(--ink); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; font: inherit; max-width: 100%; }
+.voicetip { line-height: 1.45; }

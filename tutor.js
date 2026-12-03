@@ -11,17 +11,41 @@ const synth = window.speechSynthesis;
 const LESSON_KEY = "secplus-lesson-cache-v1", CHAT_KEY = "secplus-chat-v1";
 
 // ═════════════ voice ═════════════
-const NICE = /natural|neural|premium|enhanced|siri|google us english|google uk english|samantha|aria|jenny|guy|daniel|karen|moira/i;
-const voices = () => (synth ? synth.getVoices() : []).filter(v => /^en(-|_|$)/i.test(v.lang));
+// Voices are ranked by how human they sound. The best free ones are built into the browser or OS:
+// Edge's "Online (Natural)" voices (Ava, Andrew, Emma, Brian...), Apple's Premium/Enhanced voices,
+// and Google's voices in Chrome. The old desktop voices (David, Zira, Mark) sound robotic.
+const ROBOT = /\b(david|zira|mark|hazel|george|susan|james|catherine|linda|richard|sean|heera|ravi)\b(?!.*natural)|desktop|espeak|compact|fred|albert|bad news|bells|boing|bubbles|cellos|jester|organ|superstar|trinoids|whisper|wobble|zarvox|junior|kathy|ralph/i;
+function score(v) {
+  const n = v.name;
+  let s = 0;
+  if (/natural|neural/i.test(n)) s += 100;           // Edge online neural voices
+  if (/premium/i.test(n)) s += 90;                   // Apple downloaded voices
+  if (/enhanced|siri/i.test(n)) s += 70;
+  if (/^google/i.test(n)) s += 40;                   // Chrome's voices
+  if (/\b(ava|andrew|emma|brian|jenny|aria|guy|michelle|christopher|eric|steffan|roger|zoe|evan|nathan|samantha|allison|tom|serena)\b/i.test(n)) s += 15;
+  if (/en-US/i.test(v.lang)) s += 5;
+  if (ROBOT.test(n)) s -= 200;
+  return s;
+}
+const voices = () => (synth ? synth.getVoices() : []).filter(v => /^en(-|_|$)/i.test(v.lang)).sort((a, b) => score(b) - score(a));
+const goodVoices = () => voices().filter(v => score(v) > 0);
 function pickVoice() {
   const vs = voices(), want = ctx.settings().voice;
-  return vs.find(v => v.name === want) || vs.find(v => NICE.test(v.name) && /en-US/i.test(v.lang)) || vs.find(v => NICE.test(v.name)) || vs.find(v => v.default) || vs[0] || null;
+  return vs.find(v => v.name === want) || vs[0] || null;
 }
-if (synth) synth.onvoiceschanged = () => { const sel = $("#setVoice"); if (sel) sel.outerHTML = voiceSelectHTML(); bindVoiceSelect(); };
+if (synth) synth.onvoiceschanged = () => { const sel = $("#setVoice"); if (sel) sel.closest(".voicebox").outerHTML = voiceSelectHTML(); bindVoiceSelect(); };
+const UA = navigator.userAgent, IS_EDGE = /Edg\//.test(UA), IS_APPLE = /Mac|iPhone|iPad/.test(UA);
+function voiceTip() {
+  if (goodVoices().some(v => score(v) >= 90)) return "";
+  if (IS_APPLE) return `For a much more human voice: open <b>Settings → Accessibility → Spoken Content → Voices → English</b> (on a Mac: System Settings → Accessibility → Spoken Content → System voice → Manage Voices) and download a <b>Premium</b> voice such as Ava or Zoe. Then pick it here.`;
+  if (!IS_EDGE) return `For a much more human voice, open this site in <b>Microsoft Edge</b> (it's already on your Windows PC). Edge has free natural voices like Ava, Andrew, and Emma that sound like real people. Chrome only has the robotic ones.`;
+  return "";
+}
 function voiceSelectHTML() {
-  const vs = voices(), cur = pickVoice();
-  if (!synth) return `<span class="hint">This browser can't speak. Try Safari, Chrome, or Edge.</span>`;
-  return `<select id="setVoice">${vs.map(v => `<option value="${esc(v.name)}"${cur && v.name === cur.name ? " selected" : ""}>${esc(v.name.replace(/^Microsoft |^Google /, ""))} (${esc(v.lang)})</option>`).join("")}</select>`;
+  if (!synth) return `<span class="hint">This browser can't speak. Try Edge, Safari, or Chrome.</span>`;
+  const vs = voices(), cur = pickVoice(), tip = voiceTip();
+  const label = v => esc(v.name.replace(/^Microsoft |^Google /, "").replace(/ Online \(Natural\)/, "").replace(/ - English.*$/, "")) + (score(v) >= 90 ? " ★ natural" : score(v) <= 0 ? " (robotic)" : "");
+  return `<span class="voicebox"><select id="setVoice">${vs.map(v => `<option value="${esc(v.name)}"${cur && v.name === cur.name ? " selected" : ""}>${label(v)} · ${esc(v.lang)}</option>`).join("")}</select>${tip ? `<span class="hint voicetip">${tip}</span>` : ""}</span>`;
 }
 function bindVoiceSelect() { const s = $("#setVoice"); if (s) s.onchange = () => ctx.setSetting("voice", s.value); }
 function sayTest() {
@@ -98,7 +122,7 @@ function drawPlayer() {
     ${L.open && n ? `<div class="lbtrans" id="lbTrans">${L.paras.map((p, i) => `<p data-p="${i}" class="${i === L.p ? "on" : ""}">${esc(p)}</p>`).join("")}</div>` : ""}
     <div class="lbrow">
       <span class="lbic">${icon("headphones")}</span>
-      <div class="lbtitle"><b>Class: ${esc(L.title)}</b><span class="hint">${L.loading ? "Your instructor is preparing the class. This takes about 20 to 40 seconds the first time." : L.error ? esc(L.error) : L.done ? "Class finished. Press play to hear it again." : `Part ${L.p + 1} of ${n}${L.playing ? "" : " · paused"}`}</span>
+      <div class="lbtitle"><b>Class: ${esc(L.title)}</b><span class="hint">${L.loading ? "Your instructor is preparing the class. This takes about 20 to 40 seconds the first time." : L.error ? esc(L.error) : L.done ? "Class finished. Press play to hear it again." : `Part ${L.p + 1} of ${n}${L.playing ? "" : " · paused"}`}${!L.loading && !L.error && pickVoice() && score(pickVoice()) < 90 ? ` · <a href="#/settings">Voice sounds robotic? Get a natural one</a>` : ""}</span>
         ${n ? `<div class="prog lbprog"><div style="width:${(L.p + (L.done ? 1 : 0)) / n * 100}%"></div></div>` : ""}</div>
       <div class="lbbtns">
         ${L.loading ? `<span class="spin" aria-label="Loading"></span>` : L.error ? `<button class="btn ghost" id="lbRetry" type="button">Try again</button>` : `
