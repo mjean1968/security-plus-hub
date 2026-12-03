@@ -319,3 +319,9 @@ html { -webkit-text-size-adjust: 100%; }
 .scratchbar .btn { padding: 6px 12px; min-height: 0; }
 #scratchCv { flex: 1; width: 100%; touch-action: none; cursor: crosshair; background: var(--card2); }
 #xScratch.on { border-color: var(--red); color: var(--red2); }
+
+/* Sign in with Apple (Apple's guidelines: black or white button, Apple logo, "Continue with Apple") */
+.or { display: flex; align-items: center; gap: 10px; color: var(--faint); font-size: .8rem; margin: 14px 0 10px; }
+.or::before, .or::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+.apple-btn { width: 100%; background: #fff; color: #000; display: flex; align-items: center; justify-content: center; gap: 8px; }
+html.light .apple-btn { background: #000; color: #fff; }

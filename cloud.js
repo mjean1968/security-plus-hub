@@ -129,6 +129,8 @@ function showToast(msg, action, fn) {
 window.showToast = showToast;
 
 // ── Auth screens ──
+// Sign in with Apple appears once CONFIG.APPLE_SIGNIN is true (after Apple is set up in Supabase).
+const appleBtn = () => CONFIG.APPLE_SIGNIN ? `<div class="or"><span>or</span></div><button class="btn apple-btn" type="button" id="appleBtn"><svg viewBox="0 0 814 1000" width="15" height="18" aria-hidden="true"><path fill="currentColor" d="M788 341c-6 4-108 62-108 190 0 148 130 200 134 202-1 3-21 72-69 142-43 62-88 124-156 124s-85-40-164-40c-76 0-104 41-166 41s-105-57-155-127C47 790 0 661 0 539c0-196 128-300 253-300 67 0 122 44 164 44 40 0 102-47 178-47 29 0 133 3 201 101zM554 158c31-37 53-88 53-139 0-7-1-14-2-20-50 2-110 34-146 76-28 32-55 83-55 135 0 8 1 16 2 18 3 1 9 2 14 2 45 0 102-30 134-72z"/></svg>Continue with Apple</button>` : "";
 function authView(mode, note) {
   $("#app").hidden = true; $("#auth").hidden = false;
   const f = {
@@ -136,6 +138,7 @@ function authView(mode, note) {
       <form id="af"><label>Email<input type="email" id="aEmail" autocomplete="username" required></label>
       <label>Password<input type="password" id="aPass" autocomplete="current-password" required minlength="8"></label>
       <button class="btn" type="submit">Sign in</button></form>
+      ${appleBtn()}
       <div class="between" style="margin-top:14px"><a href="#" data-m="register">Create an account</a><a href="#" data-m="forgot">Forgot password?</a></div>`,
     register: `<h1>Create your account</h1><p class="muted">Your notes progress, section quizzes, exam score reports, and settings get saved to it.</p>
       <form id="af"><label>Name<input id="aName" autocomplete="name" required></label>
@@ -143,6 +146,7 @@ function authView(mode, note) {
       <label>Password <span class="hint">(at least 8 characters)</span><input type="password" id="aPass" autocomplete="new-password" required minlength="8"></label>
       <label>Confirm password<input type="password" id="aPass2" autocomplete="new-password" required minlength="8"></label>
       <button class="btn" type="submit">Create account</button></form>
+      ${appleBtn()}
       <div style="margin-top:14px">Already have one? <a href="#" data-m="login">Sign in</a></div>`,
     forgot: `<h1>Reset your password</h1><p class="muted">We'll email you a link to set a new one.</p>
       <form id="af"><label>Email<input type="email" id="aEmail" autocomplete="username" required></label><button class="btn" type="submit">Send reset link</button></form>
@@ -153,6 +157,8 @@ function authView(mode, note) {
   }[mode];
   $("#authBox").innerHTML = f + `<p class="hint" id="authMsg">${note ? esc(note) : ""}</p>`;
   document.querySelectorAll("#authBox [data-m]").forEach(a => a.onclick = e => { e.preventDefault(); authView(a.dataset.m); });
+  const ab = $("#appleBtn");
+  if (ab) ab.onclick = async () => { const { error } = await sb.auth.signInWithOAuth({ provider: "apple", options: { redirectTo: location.origin + location.pathname } }); if (error) $("#authMsg").textContent = error.message; };
   const form = $("#af"); if (!form) return;
   const msg = (t, bad) => { const m = $("#authMsg"); m.textContent = t; m.className = "hint" + (bad ? " no" : ""); };
   form.onsubmit = async e => {
