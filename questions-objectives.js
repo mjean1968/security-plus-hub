@@ -3,10 +3,13 @@
 // They are ORIGINAL questions in the exam's style, not copied exam items (real exam
 // questions are confidential under CompTIA's candidate agreement).
 //
+// These are EXAM-ONLY: section quizzes never use them, so the practice exam doesn't repeat
+// what you saw in the quizzes. (The exam also adds AI-written new and reworded questions.)
+//
 // x: true = the objective covers this, but the notes don't yet. The review screen
 // flags these as "Beyond your notes" so you know what to add.
 
-QUESTIONS.push(
+const EXAM_QUESTIONS = [
   // ── 1.1 Security controls ──
   { d: 1, t: "Control Types", q: "Which of the following BEST describes a compensating control?",
     c: ["An alternative control used when the primary control can't be implemented", "A control that restores systems after an incident", "A control that discourages an attacker from trying", "A control that tells employees what they must do"],
@@ -130,4 +133,4 @@ QUESTIONS.push(
   { d: 1, t: "Authorization Models", q: "Which of the following BEST describes the principle of least privilege?",
     c: ["Users get only the permissions required for their job", "Users get admin rights to reduce help desk tickets", "All users share a single account", "Access is based only on the network location"],
     e: "Least privilege gives the minimum access needed and fixes privilege creep." },
-);
+];

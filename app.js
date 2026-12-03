@@ -13,7 +13,7 @@ const fmtDate = t => new Date(t).toLocaleString([], { month: "short", day: "nume
 const load = (k, d) => { try { const v = JSON.parse(localStorage.getItem(Cloud.ns + k)); return v ?? d; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(Cloud.ns + k, JSON.stringify(v)); Cloud.touch(k); if (STUDY_KEYS.includes(k)) markActive(); return true; } catch { return false; } };
 
-const K = { stats: "secplus-testing-stats-v1", passed: "secplus-passed-v1", best: "secplus-quiz-best-v1", attempts: "secplus-attempts-v2", active: "secplus-active-exam-v2", settings: "secplus-settings-v1", activity: "secplus-activity-v1" };
+const K = { stats: "secplus-testing-stats-v1", passed: "secplus-passed-v1", best: "secplus-quiz-best-v1", attempts: "secplus-attempts-v2", active: "secplus-active-exam-v2", settings: "secplus-settings-v1", activity: "secplus-activity-v1", seen: "secplus-seen-v1" };
 // Days you studied (for streaks). Any quiz answer, section pass, or exam counts.
 const STUDY_KEYS = [K.stats, K.passed, K.best, K.attempts];
 const today = (d = new Date()) => d.toLocaleDateString("en-CA"); // YYYY-MM-DD, local time
@@ -38,6 +38,11 @@ const SECTION = Object.fromEntries(NOTES.map(s => [s.id, s]));
 const TOPIC_SECTION = {};
 NOTES.forEach(s => s.topics.forEach(t => TOPIC_SECTION[t] = s));
 const qid = q => q.d + "|" + q.q;
+// Stats key: an AI rewording counts toward the question it came from; brand-new AI questions have none.
+const statKey = q => q.of || (q.ai ? null : qid(q));
+// Every bank question you've been shown (quiz, practice, or exam). Shown again = reworded by the AI.
+const seen = new Set(load(K.seen, []));
+const markSeen = qs => { let ch = false; qs.forEach(q => { const k = statKey(q); if (k && !seen.has(k)) { seen.add(k); ch = true; } }); if (ch) save(K.seen, [...seen].slice(-3000)); };
 const nCorrect = q => q.n || 1;
 const isWatch = q => q.w || (TOPIC_SECTION[q.t] && TOPIC_SECTION[q.t].w);
 
@@ -63,7 +68,7 @@ const IS_MAC = /Macintosh/.test(UA) && !IS_IPAD;
 const IS_APPLE = IS_IOS || IS_MAC;
 const IS_SAFARI = /Safari\//.test(UA) && !/Chrome|Chromium|CriOS|FxiOS|Edg\//.test(UA);
 const isStandalone = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
-const DEFAULT_SETTINGS = { theme: "lectern", textSize: "md", font: "system", p3: true, dynType: false, pencilOnly: true, haptics: true, avatar: "cat", avatarImg: "" };
+const DEFAULT_SETTINGS = { theme: "lectern", textSize: "md", font: "system", p3: true, dynType: false, pencilOnly: true, haptics: true, avatar: "cat", avatarImg: "", lessonAudio: true, aiChat: true, voice: "", rate: 1 };
 let settings = { ...DEFAULT_SETTINGS, ...load(K.settings, {}) };
 settings.theme = { auto: "lectern", dark: "lectern", light: "paper" }[settings.theme] || settings.theme;
 
@@ -116,11 +121,14 @@ const displayName = () => { const u = Cloud.user; return (u && u.user_metadata &
 
 // ── XP, levels, badges ──
 const RANKS = ["Recruit", "Analyst I", "Analyst II", "Defender", "Threat Hunter", "Incident Responder", "Security Engineer", "Security Architect", "CISO", "Legend"];
-const LEVEL_XP = [0, 200, 500, 900, 1400, 2000, 2800, 3800, 5000, 6500];
+// XP (and so levels) only comes from PASSING a test: a section quiz at 80%+ or a practice exam at 750+.
+const LEVEL_XP = [0, 100, 300, 600, 1000, 1500, 2100, 2800, 3600, 4500];
+const XP = { quiz: 100, perfect: 50, exam: 300 };
 function progress() {
   const at = load(K.attempts, []);
   const answered = Object.values(stats).reduce((a, x) => a + (x.seen || 0), 0);
-  const xp = passed.size * 100 + answered * 5 + at.length * 150 + at.filter(a => a.scaled >= PASS).length * 250 + Object.values(quizBest).filter(v => v >= 100).length * 50;
+  const quizPasses = [...passed].filter(id => SECTION[id] && hasQuiz(SECTION[id])).length;
+  const xp = quizPasses * XP.quiz + Object.entries(quizBest).filter(([id, v]) => v >= 100 && passed.has(id)).length * XP.perfect + at.filter(a => a.scaled >= PASS).length * XP.exam;
   const lv = LEVEL_XP.filter(x => xp >= x).length, cur = LEVEL_XP[lv - 1], nxt = LEVEL_XP[lv];
   return { xp, lv, rank: RANKS[lv - 1], into: xp - cur, need: nxt != null ? nxt - cur : 0, next: nxt, answered, at, st: streaks() };
 }
@@ -160,10 +168,11 @@ function confetti() {
   };
   requestAnimationFrame(step);
 }
-function celebrate(prevLv) {
-  confetti();
+// After a passed test: confetti, plus an inline "level up" line (no popup).
+function celebrate() { confetti(); }
+function levelUpHTML(prevLv) {
   const p = progress();
-  if (p.lv > prevLv && window.showToast) showToast(`Level up! You're now Lv ${p.lv}: ${p.rank}.`);
+  return p.lv > prevLv ? `<div class="levelup">${icon("trophy")} <b>Level up!</b> You're now Lv ${p.lv}: ${esc(p.rank)}.</div>` : "";
 }
 const setSetting = (k, v) => { settings[k] = v; settings._at = Date.now(); save(K.settings, settings); applySettings(); };
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applySettings);
@@ -264,7 +273,8 @@ function renderInteractive(it, box, onChange) {
 function reviewHTML(it, num) {
   const g = grade(it), topic = topicOf(it), sec = TOPIC_SECTION[topic];
   const status = g.frac === 1 ? `<span class="tag good">${icon("check")} Correct</span>` : g.frac > 0 ? `<span class="tag" style="color:var(--warn);background:var(--warn-bg);border-color:transparent">${icon("target")} Partial ${g.right}/${g.of}</span>` : `<span class="tag bad">${icon("x")} ${it.k === "mcq" && !it.pick.length ? "Unanswered" : "Incorrect"}</span>`;
-  const beyond = it.k === "mcq" && it.q.x ? `<span class="tag info">Beyond your notes</span>` : "";
+  const beyond = (it.k === "mcq" && it.q.x ? `<span class="tag info">Beyond your notes</span>` : "") +
+    (it.k === "mcq" && it.q.ai ? `<span class="tag" title="${it.q.ai === "reword" ? "A reworded version of a question you saw before" : "A new question written for you by the AI"}">${icon("sparkles")} ${it.q.ai === "reword" ? "Reworded" : "New"}</span>` : "");
   let body = "", ex;
   if (it.k === "mcq") {
     const q = it.q, n = nCorrect(q);
@@ -329,7 +339,7 @@ function router() {
   stopCheckMedia();
   for (const [re, fn] of routes) {
     const m = path.match(re);
-    if (m) { fn(...m.slice(1)); $("#nav").innerHTML = navHTML(path); window.scrollTo(0, 0); return; }
+    if (m) { fn(...m.slice(1)); $("#nav").innerHTML = navHTML(path); tutor.onRoute(path); window.scrollTo(0, 0); return; }
   }
   location.hash = "#/";
 }
@@ -343,7 +353,6 @@ route(/^\/$/, () => {
   const best = at.length ? Math.max(...at.map(a => a.scaled)) : null;
   const last = at[0];
   const readPct = NOTES.length ? Math.round(passed.size / NOTES.length * 100) : 0;
-  const totalQ = QUESTIONS.length + PBQS.length;
 
   // weakest topics across all exams + practice stats
   const tp = {};
@@ -394,7 +403,7 @@ route(/^\/$/, () => {
     <div class="card"><div class="between"><h2 style="margin:0" class="ih">${icon("star")} Exam Watchlist</h2><a href="#/watchlist">See all</a></div>
       <div class="list" style="margin-top:8px">${WATCHLIST.slice(0, 6).map(([t, id]) => `<a class="li" href="#/notes/${id}"><span>${t}</span><span class="faint">›</span></a>`).join("")}</div></div>
     <div class="card"><h2>Question bank</h2>
-      <p class="muted" style="margin-top:0">${totalQ} questions: ${QUESTIONS.length} multiple choice (${QUESTIONS.filter(q => q.n).length} "choose two") and ${PBQS.length} performance-based. ${QUESTIONS.filter(q => q.x).length} are tagged <span class="tag info">Beyond your notes</span>: SY0-701 objective items your notes don't cover yet.</p>
+      <p class="muted" style="margin-top:0">${QUESTIONS.length} quiz questions for the section quizzes and practice, a separate bank of ${EXAM_QUESTIONS.length} exam-only questions, and ${PBQS.length} performance-based questions. Practice exams also get brand-new and reworded questions from the AI every time, so they never repeat what you saw in a quiz. You've seen ${seen.size} bank questions so far.</p>
       <div class="row"><a class="btn ghost" href="#/practice">Practice by topic</a><a class="btn ghost" href="#/results">Score reports</a></div></div>
   </div>`;
   bindTrend();
@@ -479,6 +488,7 @@ route(/^\/notes\/([\w-]+)$/, id => {
     <article class="note">
       <div class="row" style="margin-bottom:6px">${s.w ? `<span class="tag star">${icon("star")} Exam Watchlist</span>` : ""}${s.obj ? `<span class="tag">SY0-701 Obj ${s.obj}</span>` : ""}<span class="faint" style="font-size:.85rem">Section ${i + 1} of ${daySecs.length}</span></div>
       <h1>${esc(s.title)}</h1>
+      ${tutor.noteButton(s)}
       ${i === 0 && DAY_SUMMARIES[s.day] ? `<div class="callout"><span class="ci">${icon("target")}</span><div class="cb"><b>Day ${s.day} in one sentence:</b> ${esc(DAY_SUMMARIES[s.day])}</div></div>` : ""}
       ${s.html}
       <div class="notefoot">
@@ -516,6 +526,7 @@ route(/^\/notes\/([\w-]+)$/, id => {
   drawToc("");
   $("#noteSearch").oninput = e => drawToc(e.target.value);
   $$(".note .ci[data-i]").forEach(el => { el.innerHTML = icon(el.dataset.i); });
+  tutor.bindNotes();
   renderMermaid();
 });
 
@@ -574,12 +585,52 @@ route(/^\/practice\/([\w-]+)$/, key => {
   startPractice(poolFor(ids, true), 25, false, label);
 });
 
-function startPractice(pool, count, weakFirst, label, gate) {
+// ── AI rewording: a question you've already seen comes back reworded, never word for word ──
+let aiDown = "";   // set when the AI isn't reachable, so we don't keep waiting on it
+const chunk = (a, n) => range(Math.ceil(a.length / n)).map(i => a.slice(i * n, i * n + n));
+const plainNotes = t => { const s = TOPIC_SECTION[t]; return s ? s.html.replace(/<[^>]+>/g, " ").replace(/&[a-z#0-9]+;/gi, " ").replace(/\s+/g, " ").slice(0, 1200) : ""; };
+async function aiGenerate(reqs) {
+  if (aiDown) throw new Error(aiDown);
+  try { return (await Cloud.ai("generate", reqs)).questions || []; }
+  catch (e) { if (/set up|limit|Sign in/i.test(e.message)) aiDown = e.message; throw e; }
+}
+// Rewords the given MCQ items in place (batches of 10, in parallel). Returns how many couldn't be.
+async function rewordItems(items, onBatch) {
+  let failed = 0;
+  await Promise.all(chunk(items, 10).map(async group => {
+    try {
+      const qs = await aiGenerate({ items: group.map(it => ({ mode: "reword", topic: it.q.t, q: it.q.q, c: it.q.c, e: it.q.e, n: nCorrect(it.q) })) });
+      group.forEach((it, i) => {
+        const x = qs[i]; if (!x) { failed++; return; }
+        it.q = { d: it.q.d, t: it.q.t, w: it.q.w, x: it.q.x, q: x.q, c: x.c, e: x.e, ...(x.n === 2 ? { n: 2 } : {}), ai: "reword", of: qid(it.q) };
+        it.order = shuffle(range(x.c.length)); it.pick = [];
+      });
+    } catch { failed += group.length; }
+    onBatch && onBatch();
+  }));
+  return failed;
+}
+const loadingHTML = (title, msg) => `<div class="card loadcard" id="freshLoad"><span class="spin"></span><div><h2 style="margin:0 0 4px">${esc(title)}</h2><p class="muted" style="margin:0" id="freshMsg">${esc(msg)}</p></div></div>`;
+
+let pracToken = 0;
+async function startPractice(pool, count, weakFirst, label, gate) {
   let list = shuffle(pool);
-  if (weakFirst) { const r = ([q, p]) => { if (p) return .5; const s = stats[qid(q)]; return s ? (s.miss + 1) / (s.seen + 2) : .5; }; list.sort((a, b) => r(b) - r(a)); }
+  const wasSeen = ([q, p]) => !p && seen.has(statKey(q)) ? 1 : 0;
+  if (weakFirst) { const r = ([q, p]) => { if (p) return .5; const s = stats[statKey(q)]; return s ? (s.miss + 1) / (s.seen + 2) : .5; }; list.sort((a, b) => r(b) - r(a)); }
+  else list.sort((a, b) => wasSeen(a) - wasSeen(b)); // questions you haven't seen come first
   if (count !== "All") list = list.slice(0, count);
   list.sort((a, b) => b[1] - a[1]); // PBQs first
-  prac = { label, gate, i: 0, items: list.map(([x, p]) => newItem(x, p)), checked: false };
+  const items = list.map(([x, p]) => newItem(x, p));
+  const stale = items.filter(it => it.k === "mcq" && !it.q.ai && seen.has(statKey(it.q)));
+  const my = ++pracToken;
+  let note = "";
+  if (stale.length && !aiDown) {
+    view.innerHTML = loadingHTML("Getting fresh questions ready", `You've seen ${stale.length} of these before, so the AI is rewording ${stale.length === 1 ? "it" : "them"}. This takes a few seconds.`);
+    const failed = await rewordItems(stale);
+    if (my !== pracToken || !$("#freshLoad")) return; // you went somewhere else
+    if (failed) note = `${failed} question${failed === 1 ? " is a repeat" : "s are repeats"} because the AI couldn't reword ${failed === 1 ? "it" : "them"}${aiDown ? ": " + aiDown : "."}`;
+  } else if (stale.length) note = `${stale.length} question${stale.length === 1 ? " is a repeat" : "s are repeats"} (AI rewording is unavailable: ${aiDown})`;
+  prac = { label, gate, i: 0, items, checked: false, note };
   drawPractice();
 }
 
@@ -588,6 +639,7 @@ function drawPractice() {
   view.innerHTML = `<div class="between"><div><div class="faint" style="font-size:.85rem">Practice · ${esc(prac.label)}</div><h2 style="margin:4px 0 0">Question ${prac.i + 1} of ${N}</h2></div>
     <a class="btn ghost" href="#/practice" id="pQuit">${prac.gate ? "Quit quiz" : "End practice"}</a></div>
     <div class="prog" style="margin:12px 0 18px"><div style="width:${prac.i / N * 100}%"></div></div>
+    ${prac.note && prac.i === 0 ? `<p class="hint">${icon("info")} ${esc(prac.note)}</p>` : ""}
     <div class="card"><div id="pQ"></div><div id="pFb"></div>
     <div class="between" style="margin-top:16px"><span class="hint">${it.k === "mcq" ? "Press A–D to pick, then Enter to check." : ""}</span><button class="btn" id="pBtn" disabled>Check answer</button></div></div>`;
   prac.checked = false;
@@ -599,7 +651,7 @@ function drawPractice() {
     if (!prac.checked) {
       prac.checked = true;
       const g = grade(it);
-      if (it.k === "mcq") { const s = stats[qid(it.q)] ||= { seen: 0, miss: 0 }; s.seen++; if (g.frac < 1) s.miss++; save(K.stats, stats); }
+      if (it.k === "mcq") { const k = statKey(it.q); if (k) { const s = stats[k] ||= { seen: 0, miss: 0 }; s.seen++; if (g.frac < 1) s.miss++; save(K.stats, stats); } markSeen([it.q]); }
       it.done = true;
       $("#pQ").innerHTML = ""; $("#pFb").innerHTML = reviewHTML(it);
       btn.textContent = prac.i === N - 1 ? "See summary" : "Next question ›"; btn.focus();
@@ -628,8 +680,9 @@ function practiceSummary() {
       <div class="grid g3" style="align-items:center;margin-top:12px"><div><div class="hint">Your score</div><div class="bigscore">${pct}%</div></div>
       <div><div class="hint">Needed to pass</div><div class="bigscore" style="color:var(--muted)">${QUIZ_PASS * 100}%</div></div>
       <div><div class="verdict ${ok ? "pass" : "fail"}">${icon(ok ? "check" : "x")} ${ok ? "PASSED" : "NOT PASSED"}</div></div></div>
+      ${ok ? levelUpHTML(lv0) : ""}
       <p>${ok ? (wasNew ? `This section is now marked as read.${next ? ` <b>${esc(next.title)}</b> is unlocked.` : " You've finished every section."}` : "Passed again. Nice.")
-        : `You need ${QUIZ_PASS * 100}% to mark this section as read and unlock the next one. Review what you missed below, re-read the notes, and retake it. You'll get a fresh set of questions.`}</p>
+        : `You need ${QUIZ_PASS * 100}% to mark this section as read and unlock the next one. Review what you missed below, re-read the notes, and retake it. Questions you've already seen come back reworded.`}</p>
       <div class="row">${ok && next ? `<a class="btn" href="#/notes/${next.id}">Continue to ${esc(next.title)} ›</a>` : ""}
         <a class="btn${ok ? " ghost" : ""}" href="#/notes/${gate.id}">‹ Back to the notes</a>
         ${!ok ? `<button class="btn ghost" id="pRetake">Retake quiz</button>` : ""}</div></div>`;
@@ -640,9 +693,10 @@ function practiceSummary() {
   }
   view.innerHTML = head + `
     <div class="card" style="margin-top:14px"><h2>Review</h2>${done.map((it, i) => reviewHTML(it, i + 1)).join("")}</div>`;
+  tutor.refresh();
   const rt = $("#pRetake"); if (rt) rt.onclick = () => { location.hash = "#/practice/" + gate.id; router(); };
   window.scrollTo(0, 0);
-  if (gate ? pct >= QUIZ_PASS * 100 : pct >= 90 && done.length >= 5) celebrate(lv0);
+  if (gate ? pct >= QUIZ_PASS * 100 : pct >= 90 && done.length >= 5) celebrate();
 }
 
 document.addEventListener("keydown", e => {
@@ -777,8 +831,9 @@ route(/^\/profile$/, () => {
   </div>
 
   <div class="card" style="margin-top:14px"><h2>How XP works</h2>
-    <table class="plain"><tr><td>Pass a section quiz</td><td class="num">+100</td></tr><tr><td>Answer a practice question</td><td class="num">+5</td></tr>
-    <tr><td>Score 100% on a section quiz</td><td class="num">+50</td></tr><tr><td>Finish a practice exam</td><td class="num">+150</td></tr><tr><td>Pass a practice exam (750+)</td><td class="num">+250</td></tr></table>
+    <p class="hint" style="margin-top:0">You only level up by <b>passing tests</b>. Answering practice questions, or finishing an exam you didn't pass, doesn't give XP.</p>
+    <table class="plain"><tr><td>Pass a section quiz (80%+)</td><td class="num">+${XP.quiz}</td></tr>
+    <tr><td>Score 100% on a section quiz</td><td class="num">+${XP.perfect}</td></tr><tr><td>Pass a practice exam (750+)</td><td class="num">+${XP.exam} each</td></tr></table>
     <p class="hint">Ranks: ${RANKS.map((r, i) => `<span class="${i + 1 === p.lv ? "ok" : ""}">${i + 1}. ${r}</span>`).join(" · ")}</p></div>`;
 
   const form = $("#pfForm");
@@ -836,6 +891,11 @@ route(/^\/settings$/, () => {
       <div class="setrow"><div><div>Password</div><div class="hint">We'll email you a link to change it.</div></div><button class="btn ghost" id="pwReset">Change password</button></div>
       <div class="setrow"><div><div>Sign out</div><div class="hint">Also clears your saved data from this device. It stays in your account.</div></div><button class="btn ghost" id="signOut">${icon("logout")} Sign out</button></div>
       <p class="hint" id="acctMsg"></p></div>
+    <div class="card"><h2 class="ih">${icon("headphones")} Audio class &amp; AI tutor</h2>
+      ${sw("lessonAudio", "Audio class on notes pages", "Adds a <b>Listen to the class</b> button to each section. An AI instructor teaches the section out loud, like a class, instead of reading your notes back. Stop it any time.")}
+      <div class="setrow"><div><div>Voice</div><div class="hint">Voices come from your device. "Natural", "Enhanced", or "Premium" voices sound the most human.</div></div><div class="row">${tutor.settingsHTML()}<button class="btn ghost" id="voiceTest" type="button">Test</button></div></div>
+      <div class="setrow"><div>Speaking speed</div>${seg("rate", [[0.9, "0.9×"], [1, "1×"], [1.1, "1.1×"], [1.25, "1.25×"]])}</div>
+      ${sw("aiChat", "AI tutor chat", "Shows the <b>Ask the tutor</b> button so you can ask any exam question. It's hidden during practice exams and section quizzes.")}</div>
     <div class="card"><h2 class="ih">${icon("layers")} Study data</h2>
       <div class="setrow"><div><div>Reset section progress</div><div class="hint">Re-locks every section so you have to pass the quizzes again. Exam score reports, XP from exams, and badges you earned from exams are kept.</div></div><button class="btn ghost" id="resetProg">Reset</button></div></div>
   </div>
@@ -852,10 +912,11 @@ route(/^\/settings$/, () => {
     ${isStandalone() ? `<div class="setrow"><div><div class="ih">${icon("check")} Running as an installed app</div><div class="hint">Full screen, with its own icon.</div></div></div>` : ""}
   </div>` : ""}`;
   $$("#themeGrid .themecard").forEach(b => b.onclick = () => { setSetting("theme", b.dataset.theme); router(); });
-  $$("[data-set]").forEach(i => i.onchange = () => setSetting(i.dataset.set, i.checked));
+  $$("[data-set]").forEach(i => i.onchange = () => { setSetting(i.dataset.set, i.checked); tutor.refresh(); });
   $$("[data-seg]").forEach(g => $$("button", g).forEach(b => b.onclick = () => {
-    setSetting(g.dataset.seg, b.dataset.v); $$("button", g).forEach(x => x.setAttribute("aria-pressed", x === b));
+    setSetting(g.dataset.seg, g.dataset.seg === "rate" ? +b.dataset.v : b.dataset.v); $$("button", g).forEach(x => x.setAttribute("aria-pressed", x === b));
   }));
+  tutor.bindSettings();
   $("#signOut").onclick = () => Cloud.signOut();
   $("#pwReset").onclick = async () => { const { error } = await Cloud.resetPassword(u.email); $("#acctMsg").textContent = error ? error.message : "Check your email for the link."; };
   $("#resetProg").onclick = function () {
@@ -874,7 +935,7 @@ route(/^\/exam$/, () => {
     <button class="card module" data-n="${n}" style="text-align:left;cursor:pointer;font:inherit;color:inherit">
       <div class="day">${n === "85" ? "Closest to the real exam" : n === "50" ? "Half length" : "Full stress test"}</div>
       <h2 style="margin:4px 0">${n} questions</h2><div class="muted">${c.min} minutes · ${c.pbq} PBQs + ${n - c.pbq} multiple choice</div></button>`).join("")}</div>
-    <p class="hint">The real SY0-701 has up to 90 questions in 90 minutes, with PBQs first. Questions come from Days 1–${Math.max(...Object.keys(DAYS))} plus SY0-701 objective items for those sections, spread across every topic. You'll see questions you haven't seen recently first.</p></div>
+    <p class="hint">The real SY0-701 has up to 90 questions in 90 minutes, with PBQs first. Questions cover Days 1–${Math.max(...Object.keys(DAYS))}, spread across every topic. None are copied from your section quizzes: you get exam-only questions you haven't seen, plus new and reworded questions the AI writes for each exam. PBQs can come back, with their items reshuffled.</p></div>
   <div class="card" style="margin-top:14px"><h2>Exam rules</h2><ul class="rules">
     <li>${icon("timer")} The timer starts when the exam starts and <b>doesn't pause</b>, not even if you reload. When time runs out, the exam is submitted.</li>
     <li>${icon("right")} <b>You can't go back.</b> An answer is final once you press Next. There's no cancel button.</li>
@@ -899,10 +960,21 @@ route(/^\/exam\/check$/, () => {
     <div class="card"><ul class="cl" id="ckList"></ul>
       <label class="check" style="margin-top:14px"><input type="checkbox" id="ckAlone"> I'm alone in the room, my desk is clear, and I have no notes, phone, or second device.</label>
       <label class="check" style="margin-top:8px"><input type="checkbox" id="ckRules"> I understand the rules: no going back, no cancelling, and ${MAX_STRIKES} violations end the exam.</label>
+      <div class="prep" id="ckPrep"></div>
       <div class="row" style="margin-top:16px"><a class="btn ghost" href="#/exam">‹ Back</a><button class="btn" id="ckStart" disabled>Start exam (enters full screen)</button></div>
       <p class="hint" id="ckWhy"></p></div>
   </div>`;
-  const st = { cam: null, mic: null, fs: canLock(), mon: !(window.screen && window.screen.isExtended), secure: window.isSecureContext };
+  const st = { cam: null, mic: null, fs: canLock(), mon: !(window.screen && window.screen.isExtended), secure: window.isSecureContext, built: null };
+  // Write the exam while you do the system check.
+  const my = ++pracToken;
+  const prep = (d, n) => { const el = $("#ckPrep"); if (el) el.innerHTML = `<span class="spin"></span><div><b>Writing your exam</b><div class="hint">${n ? `Fresh and reworded questions from the AI: ${d} of ${n} batches ready.` : "Picking questions…"} New questions every time, none copied from your section quizzes.</div><div class="prog" style="margin-top:6px"><div style="width:${n ? d / n * 100 : 5}%"></div></div></div>`; };
+  buildExam(len, prep).then(b => {
+    if (my !== pracToken || !$("#ckPrep")) return;
+    st.built = b;
+    const ai = b.items.filter(i => i.k === "mcq" && i.q.ai).length;
+    $("#ckPrep").innerHTML = `<span class="st ok">${icon("check")}</span><div><b>Exam ready</b><div class="hint">${b.items.length} questions: ${ai} written or reworded by the AI for this exam${b.repeats ? `, and ${b.repeats} from the regular question bank because the AI ${aiDown ? `isn't available (${esc(aiDown)})` : "came up short"}` : ""}.</div></div>`;
+    drawList();
+  });
   const drawList = () => {
     const row = (ok, label, help) => `<li><span class="st ${ok ? "ok" : ok === false ? "no" : "faint"}">${ok ? icon("check") : ok === false ? icon("x") : "…"}</span><div>${label}${help && ok !== true ? `<div class="hint">${help}</div>` : ""}</div></li>`;
     $("#ckList").innerHTML =
@@ -911,7 +983,7 @@ route(/^\/exam\/check$/, () => {
       row(st.mic, "Microphone", st.mic === false ? "Microphone access was blocked or no mic was found." : "") +
       row(st.fs, isStandalone() ? "Locked app mode (Home Screen app)" : "Full-screen lock supported", IS_IOS ? "iPhone Safari can't lock full screen. Add this site to your Home Screen (Share → Add to Home Screen) and take the exam from there." : "This browser can't lock full screen. Use Safari, Chrome, Edge, or Firefox on a computer or iPad.") +
       row(st.mon, "Single monitor", "A second display was detected. Disconnect extra monitors, like on the real exam, then reload.");
-    const ready = st.secure && st.cam && st.mic && st.fs && st.mon && $("#ckAlone").checked && $("#ckRules").checked;
+    const ready = st.built && st.secure && st.cam && st.mic && st.fs && st.mon && $("#ckAlone").checked && $("#ckRules").checked;
     $("#ckStart").disabled = !ready;
     $("#ckWhy").textContent = ready ? "Ready. The timer starts the moment you click Start." : "";
   };
@@ -931,7 +1003,7 @@ route(/^\/exam\/check$/, () => {
     }
     drawList();
   };
-  $("#ckStart").onclick = () => { const m = checkMedia; checkMedia = null; startExam(len, m); };
+  $("#ckStart").onclick = () => { const m = checkMedia; checkMedia = null; startExam(len, m, st.built.items); };
   drawList();
 });
 
@@ -959,24 +1031,64 @@ function stopCheckMedia() {
 }
 
 // ═════════════════════════ exam: build ═════════════════════════
-function buildExam(len) {
+// The exam never reuses the section-quiz questions word for word. Its multiple choice comes from:
+//   1. the exam-only bank (questions-objectives.js + questions-exam.js) that you haven't seen yet,
+//   2. AI rewordings of quiz questions (the ones you missed first), written to look different,
+//   3. brand-new AI questions on every topic, to fill the rest.
+// PBQs may repeat (their items are reshuffled), but there are more of them now.
+async function buildExam(len, onProgress) {
   const cfg = EXAMS[len];
-  // PBQs: round-robin across days
   const byDay = {}; shuffle(PBQS).forEach(p => (byDay[p.d] ||= []).push(p));
   const pbqs = []; const dayKeys = shuffle(Object.keys(byDay));
   for (let r = 0; pbqs.length < cfg.pbq && r < 20; r++) for (const d of dayKeys) if (pbqs.length < cfg.pbq && byDay[d][r]) pbqs.push(byDay[d][r]);
-  // MCQs: round-robin across topics, least-seen first, so every topic is covered
+
   const need = len - pbqs.length;
-  const seen = q => (stats[qid(q)] || {}).seen || 0;
-  const byTopic = {};
-  shuffle(QUESTIONS).sort((a, b) => seen(a) - seen(b)).forEach(q => (byTopic[q.t] ||= []).push(q));
-  const topics = shuffle(Object.keys(byTopic)); const mcqs = [];
-  for (let r = 0; mcqs.length < need; r++) {
+  const topics = [...new Set([...QUESTIONS, ...EXAM_QUESTIONS].map(q => q.t))];
+  // 1. unseen exam-only questions, spread across topics
+  const byTopic = {}; shuffle(EXAM_QUESTIONS.filter(q => !seen.has(qid(q)))).forEach(q => (byTopic[q.t] ||= []).push(q));
+  const nReword = aiDown ? 0 : Math.round(need * 0.3);
+  const fresh = [];
+  for (let r = 0; fresh.length < need - nReword; r++) {
     let added = 0;
-    for (const t of topics) if (mcqs.length < need && byTopic[t][r]) { mcqs.push(byTopic[t][r]); added++; }
+    for (const t of shuffle(Object.keys(byTopic))) if (fresh.length < need - nReword && byTopic[t][r]) { fresh.push(byTopic[t][r]); added++; }
     if (!added) break;
   }
-  return [...pbqs.map(p => newItem(p, true)), ...shuffle(mcqs).map(q => newItem(q, false))];
+  // 2. quiz questions to reword: missed ones first, then ones you've seen, then the rest
+  const missRate = q => { const st = stats[qid(q)]; return st ? (st.miss + 1) / (st.seen + 2) + (seen.has(qid(q)) ? 1 : 0) : seen.has(qid(q)) ? 1 : 0; };
+  const toReword = shuffle(QUESTIONS).sort((a, b) => missRate(b) - missRate(a)).slice(0, nReword);
+  // 3. new questions for the remaining slots, topics with the fewest picks first
+  const nNew = aiDown ? 0 : need - fresh.length - toReword.length;
+  const count = {}; [...fresh, ...toReword].forEach(q => count[q.t] = (count[q.t] || 0) + 1);
+  const newTopics = [];
+  for (let i = 0; i < nNew; i++) { const t = shuffle(topics).sort((a, b) => (count[a] || 0) - (count[b] || 0))[0]; newTopics.push(t); count[t] = (count[t] || 0) + 1; }
+
+  const items = [...fresh.map(q => newItem(q, false))];
+  const rewordIts = toReword.map(q => newItem(q, false));
+  const newReqs = newTopics.map((t, i) => ({ mode: "new", topic: t, notes: plainNotes(t), n: i % 9 === 4 ? 2 : 1 }));
+  const batches = chunk(rewordIts, 10).length + chunk(newReqs, 10).length;
+  let doneB = 0; const tick = () => { doneB++; onProgress && onProgress(doneB, batches); };
+  onProgress && onProgress(0, batches);
+  // Recent AI questions, so new ones don't come out the same as last time.
+  const avoid = attempts().slice(0, 3).flatMap(a => a.items.filter(i => i.k === "mcq" && i.q.ai === "new").map(i => i.q.q)).slice(0, 60);
+  const made = [];
+  const [failedReword] = await Promise.all([
+    rewordItems(rewordIts, tick),
+    ...chunk(newReqs, 10).map(async group => {
+      try {
+        const qs = await aiGenerate({ items: group, avoid });
+        qs.forEach((x, i) => { const t = group[i].topic, sec = TOPIC_SECTION[t]; made.push({ d: sec ? sec.day : 1, t, q: x.q, c: x.c, e: x.e, ...(x.n === 2 ? { n: 2 } : {}), ai: "new" }); });
+      } catch {}
+      tick();
+    }),
+  ]);
+  items.push(...rewordIts.filter(it => it.q.ai), ...made.map(q => newItem(q, false)));
+  // If the AI came up short, fill with exam-only questions you've seen least, then quiz questions.
+  const used = new Set(items.map(it => statKey(it.q)));
+  const seenCount = q => (stats[qid(q)] || {}).seen || 0;
+  const backup = [...shuffle(EXAM_QUESTIONS).sort((a, b) => seenCount(a) - seenCount(b)), ...shuffle(QUESTIONS).sort((a, b) => seenCount(a) - seenCount(b))].filter(q => !used.has(qid(q)));
+  const repeats = Math.max(0, need - items.length);
+  backup.slice(0, repeats).forEach(q => items.push(newItem(q, false)));
+  return { items: [...pbqs.map(p => newItem(p, true)), ...shuffle(items).slice(0, need)], repeats, failedReword };
 }
 
 // ═════════════════════════ exam: run (proctored) ═════════════════════════
@@ -988,9 +1100,10 @@ let lastViolation = 0, graceUntil = 0, dark = 0, loud = 0, lastNoise = 0, lockKi
 function activeExam() { if (!EX) EX = load(K.active, null); return EX; }
 const persist = () => { if (EX) save(K.active, EX); };
 
-function startExam(len, stream) {
+function startExam(len, stream, items) {
   const now = Date.now(), cfg = EXAMS[len];
-  EX = { id: now.toString(36), len, minutes: cfg.min, start: now, endsAt: now + cfg.min * 60000, i: 0, items: buildExam(len), log: [], strikes: 0 };
+  tutor.stopAll();
+  EX = { id: now.toString(36), len: items.length, minutes: cfg.min, start: now, endsAt: now + cfg.min * 60000, i: 0, items, log: [], strikes: 0 };
   persist();
   media = stream;
   enterFullscreen();
@@ -1199,9 +1312,10 @@ function finishExam(reason) {
   let pts = 0, max = 0;
   EX.items.forEach(it => {
     const g = grade(it); pts += g.pts; max += g.max;
-    if (it.k === "mcq") { const s = stats[qid(it.q)] ||= { seen: 0, miss: 0 }; s.seen++; if (g.frac < 1) s.miss++; }
+    if (it.k === "mcq") { const k = statKey(it.q); if (k) { const s = stats[k] ||= { seen: 0, miss: 0 }; s.seen++; if (g.frac < 1) s.miss++; } }
   });
   save(K.stats, stats);
+  markSeen(EX.items.filter(it => it.k === "mcq").map(it => it.q));
   const end = Math.min(Date.now(), EX.endsAt);
   const attempt = {
     id: EX.id, date: EX.start, start: EX.start, len: EX.len, minutes: EX.minutes, usedSec: (end - EX.start) / 1000,
@@ -1216,8 +1330,20 @@ function finishExam(reason) {
   $("#lock").hidden = true; $("#exam").hidden = true; $("#app").hidden = false;
   location.hash = "#/results/" + attempt.id;
   router();
-  if (attempt.scaled >= PASS) setTimeout(() => celebrate(lv0), 300);
+  if (attempt.scaled >= PASS) { const r = $(".report"); if (r) r.insertAdjacentHTML("beforeend", levelUpHTML(lv0)); setTimeout(celebrate, 300); }
 }
+
+// ═════════════════════════ AI tutor (audio class + chat) ═════════════════════════
+const tutor = makeTutor({
+  icon, esc, load, save,
+  settings: () => settings,
+  setSetting,
+  toast: m => window.showToast && showToast(m),
+  section: id => SECTION[id],
+  currentSection: () => { const m = location.hash.match(/^#\/notes\/([\w-]+)$/); return m ? SECTION[m[1]] : null; },
+  // The chat is off while a section quiz is running (it would give the answers away).
+  blocked: () => { const m = location.hash.match(/^#\/practice\/([\w-]+)$/); return m && SECTION[m[1]] && !$("#view .report") ? "The tutor is paused during section quizzes. It's back as soon as you finish." : ""; },
+});
 
 // ═════════════════════════ go ═════════════════════════
 applySettings();

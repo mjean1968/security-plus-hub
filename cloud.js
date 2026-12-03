@@ -9,7 +9,7 @@ const configured = window.CONFIG && CONFIG.SUPABASE_URL && CONFIG.SUPABASE_ANON_
 const sb = configured ? supabase.createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, { auth: { persistSession: true, autoRefreshToken: true } }) : null;
 
 // Keys that belong to an account and are synced (inside the user_data row).
-const SYNCED = { stats: "secplus-testing-stats-v1", passed: "secplus-passed-v1", best: "secplus-quiz-best-v1", active: "secplus-active-exam-v2", settings: "secplus-settings-v1", activity: "secplus-activity-v1" };
+const SYNCED = { stats: "secplus-testing-stats-v1", passed: "secplus-passed-v1", best: "secplus-quiz-best-v1", active: "secplus-active-exam-v2", settings: "secplus-settings-v1", activity: "secplus-activity-v1", seen: "secplus-seen-v1" };
 const ATTEMPTS = "secplus-attempts-v2";
 
 let user = null, pushTimer = 0, ns = "";
@@ -52,6 +52,21 @@ window.Cloud = {
     return { error };
   },
   async loadNotes(force) { return fetchNotes(force); },
+  // Calls the AI (tutor edge function). With onText, the answer is streamed in as it's written.
+  async ai(action, body, onText) {
+    const { data: { session } } = await sb.auth.getSession();
+    if (!session) throw new Error("Sign in first.");
+    const r = await fetch(CONFIG.SUPABASE_URL + "/functions/v1/tutor", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + session.access_token, apikey: CONFIG.SUPABASE_ANON_KEY, "Content-Type": "application/json" },
+      body: JSON.stringify({ action, ...body }),
+    });
+    if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || "The AI isn't available right now (HTTP " + r.status + ")."); }
+    if (!onText) return r.json();
+    const rd = r.body.getReader(), dec = new TextDecoder(); let all = "";
+    for (;;) { const { done, value } = await rd.read(); if (done) break; all += dec.decode(value, { stream: true }); onText(all); }
+    return all;
+  },
 };
 
 function setSync(st) {
@@ -75,6 +90,8 @@ async function pull() {
   lset(SYNCED.stats, stats);
   const ls = lget(SYNCED.settings, null), rs = r.settings;
   lset(SYNCED.settings, !ls ? rs || {} : !rs ? ls : (ls._at || 0) >= (rs._at || 0) ? ls : rs);
+  // Questions already shown (so exams don't repeat them): union of both sides, newest kept.
+  lset(SYNCED.seen, [...new Set([...(Array.isArray(r.seen) ? r.seen : []), ...lget(SYNCED.seen, [])])].slice(-3000));
   lset(SYNCED.activity, [...new Set([...(lget(SYNCED.activity, [])), ...(Array.isArray(r.activity) ? r.activity : [])])].filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort().slice(-400));
 
   const remote = (rows || []).map(x => x.data);
@@ -137,6 +154,8 @@ function showToast(msg, action, fn) {
   t.innerHTML = `<span>${esc(msg)}</span>${action ? `<button class="btn">${esc(action)}</button>` : ""}`;
   if (action) t.querySelector("button").onclick = fn;
   document.body.appendChild(t); setTimeout(() => t.classList.add("on"), 20);
+  // Every toast goes away on its own (ones with a button stay a little longer).
+  setTimeout(() => { t.classList.remove("on"); setTimeout(() => t.remove(), 300); }, action ? 12000 : 5000);
 }
 window.showToast = showToast;
 
