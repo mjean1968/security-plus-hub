@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Lectern · Security+ Hub</title>
+<meta name="theme-color" content="#0a0a0a">
+<meta name="description" content="Security+ SY0-701 study hub: notes, section quizzes, and a proctored practice exam.">
+<!-- Installable app (iPad / iPhone Home Screen, Mac "Add to Dock") -->
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Lectern">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="format-detection" content="telephone=no">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<!-- Sign in / register -->
+<div id="auth">
+  <div class="authwrap">
+    <div class="brand big"><span class="wm">Lectern</span><span class="sub">Security+ SY0-701 study hub</span></div>
+    <div class="card authbox" id="authBox"><p class="muted">Loading…</p></div>
+  </div>
+</div>
+
+<div id="app" hidden>
+  <aside id="side">
+    <a class="brand" href="#/"><span class="wm">Lectern</span><span class="sub">Security+ SY0-701</span></a>
+    <nav id="nav"></nav>
+    <a class="who" id="who" href="#/settings"></a>
+  </aside>
+  <main id="view"></main>
+</div>
+
+<!-- Exam shell (full screen, proctored) -->
+<div id="exam" hidden>
+  <header class="xbar">
+    <div class="xtitle">CompTIA Security+ (SY0-701) · Practice Exam</div>
+    <div class="xmeta">
+      <span id="xCount"></span>
+      <span class="xtimer" id="xTimer">--:--</span>
+    </div>
+    <div class="proctor">
+      <div class="pip"><video id="pip" autoplay muted playsinline></video><span class="rec">● REC</span></div>
+      <div class="pstat">
+        <div><span class="dot" id="camDot"></span>Camera</div>
+        <div><span class="mic"><i id="micLvl"></i></span>Mic</div>
+        <div id="strikeTxt">Violations 0/3</div>
+      </div>
+    </div>
+  </header>
+  <div class="xprog"><div id="xProg"></div></div>
+  <section class="xbody" id="xBody"></section>
+  <div class="scratch" id="scratch" hidden>
+    <div class="between scratchbar"><b>Scratchpad</b><span class="row"><button class="btn ghost" id="scratchClear" type="button">Clear</button><button class="btn ghost" id="scratchClose" type="button">Hide</button></span></div>
+    <canvas id="scratchCv"></canvas>
+  </div>
+  <footer class="xfoot">
+    <button class="btn ghost" id="xScratch" type="button">✏️ Scratchpad</button>
+    <span class="hint" id="xHint">Answers are final once you move on. You can't go back.</span>
+    <button class="btn" id="xNext" type="button">Next ›</button>
+  </footer>
+  <div class="lock" id="lock" hidden><div class="lockbox" id="lockBox"></div></div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script src="config.js"></script>
+<script src="questions.js"></script>
+<script src="questions-extra.js"></script>
+<script src="questions-objectives.js"></script>
+<script src="pbq.js"></script>
+<script src="notes-meta.js"></script>
+<script src="app.js"></script>
+<script src="cloud.js"></script>
+<script>
+  if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
+</script>
+</body>
+</html>

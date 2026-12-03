@@ -1,0 +1,83 @@
+// The notes themselves come LIVE from Notion (via the notion-notes Supabase function).
+// This file only says how each Notion section links to the question bank and exam objectives.
+//
+// Key = "<day>:<section number>" (the "N." in a "## N. Title" heading), or "<day>:fixes" for
+// the "What I corrected" section. Value = [section id, question topics, SY0-701 objective].
+//
+// A new day (Day 4, 5...) shows up on the site automatically as soon as it's in Notion.
+// Its sections get a quiz once questions are written for them and their topics are added here.
+
+const SECTION_MAP = {
+  "1:1": ["d1-cia", ["CIA Triad"], "1.2"],
+  "1:2": ["d1-nonrep", ["Non-Repudiation"], "1.2"],
+  "1:3": ["d1-aaa", ["AAA"], "1.2"],
+  "1:4": ["d1-authz", ["Authorization Models"], "4.6"],
+  "1:5": ["d1-categories", ["Control Categories"], "1.1"],
+  "1:6": ["d1-types", ["Control Types"], "1.1"],
+  "1:fixes": ["d1-fixes", [], ""],
+
+  "2:1": ["d2-gap", ["Gap Analysis"], "1.2"],
+  "2:2": ["d2-zt", ["Zero Trust"], "1.2"],
+  "2:3": ["d2-zta", ["ZT Architecture"], "1.2"],
+  "2:4": ["d2-deception", ["Deception Tech"], "1.2"],
+  "2:5": ["d2-physical", ["Physical Controls"], "1.2"],
+  "2:6": ["d2-detective", ["Sensors & Lighting"], "1.2"],
+  "2:7": ["d2-change", ["Change Management"], "1.3"],
+  "2:8": ["d2-docs", ["Documentation"], "1.3"],
+  "2:fixes": ["d2-fixes", [], ""],
+
+  "3:1": ["d3-basics", ["Crypto Basics"], "1.4"],
+  "3:2": ["d3-symasym", ["Symmetric vs Asymmetric"], "1.4"],
+  "3:3": ["d3-blockstream", ["Block vs Stream"], "1.4"],
+  "3:4": ["d3-asym", ["Asymmetric in Action"], "1.4"],
+  "3:5": ["d3-levels", ["Encryption Levels"], "1.4"],
+  "3:6": ["d3-hashing", ["Hashing", "Salting & Stretching"], "1.4"],
+  "3:7": ["d3-hmac", ["HMAC"], "1.4"],
+  "3:8": ["d3-keyex", ["Key Exchange"], "1.4"],
+  "3:9": ["d3-sigs", ["Digital Signatures"], "1.4"],
+  "3:10": ["d3-certs", ["Certificates"], "1.4"],
+  "3:11": ["d3-pki", ["PKI"], "1.4"],
+  "3:12": ["d3-tools", ["Crypto Tools", "Obfuscation"], "1.4"],
+  "3:13": ["d3-blockchain", ["Blockchain"], "1.4"],
+  "3:fixes": ["d3-fixes", [], ""],
+};
+
+// SY0-701 objectives used on the score report.
+const OBJECTIVES = {
+  "1.1": "Compare and contrast various types of security controls",
+  "1.2": "Summarize fundamental security concepts",
+  "1.3": "Explain the importance of change management processes and the impact to security",
+  "1.4": "Explain the importance of using appropriate cryptographic solutions",
+  "4.6": "Given a scenario, implement and maintain identity and access management",
+};
+
+// Filled from the Notion feed by buildNotes().
+let NOTES = [], WATCHLIST = [], DAY_SUMMARIES = {};
+
+function buildNotes(feed) {
+  const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);
+  const used = new Set();
+  NOTES = feed.sections.map(s => {
+    const meta = SECTION_MAP[s.day + ":" + (s.fixes ? "fixes" : s.num)];
+    let id = meta ? meta[0] : `d${s.day}-${slug(s.title) || "section-" + s.order}`;
+    while (used.has(id)) id += "-x";
+    used.add(id);
+    return { id, day: s.day, title: s.fixes ? "Corrections to the Handwritten Notes" : s.title, w: s.w,
+      topics: meta ? meta[1] : [], obj: meta ? meta[2] : "", html: s.html };
+  });
+  DAY_SUMMARIES = {};
+  for (const [d, v] of Object.entries(feed.days)) { DAYS[d] = v.name; DAY_SUMMARIES[d] = v.summary; }
+  // Link each watchlist line to the section that matches it best.
+  const words = s => s.toLowerCase().replace(/<[^>]+>/g, " ").match(/[a-z0-9]{3,}/g) || [];
+  WATCHLIST = feed.watchlist.map(line => {
+    const lw = words(line);
+    let best = null, score = -1;
+    for (const n of NOTES) {
+      if (!n.topics.length) continue;
+      const tw = words(n.title), body = " " + words(n.html).join(" ") + " ";
+      const sc = tw.filter(w => lw.some(x => x.slice(0, 6) === w.slice(0, 6))).length * 10 + lw.filter(w => body.includes(" " + w + " ")).length;
+      if (sc > score) { score = sc; best = n; }
+    }
+    return [line, best ? best.id : (NOTES[0] && NOTES[0].id)];
+  });
+}

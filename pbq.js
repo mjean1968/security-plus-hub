@@ -1,0 +1,160 @@
+// Performance-based questions (PBQs). They come first in the exam, like the real SY0-701.
+// Each PBQ is worth 3 points, with partial credit for each item you get right.
+//
+// type "match": pick the right option for each item.  items: [ [item text, correct option], ... ]
+// type "order": put the items in the right order.     items: [ correct 1st, correct 2nd, ... ]
+// t = the question-bank topic name, which links the review back to the notes.
+
+const PBQS = [
+  { id: "pbq-categories", d: 1, t: "Control Categories", type: "match",
+    title: "Classify the controls by CATEGORY",
+    prompt: "A new security analyst is auditing the company's controls. Assign each control to the correct security control category.",
+    options: ["Technical", "Managerial", "Operational", "Physical"],
+    items: [
+      ["Next-generation firewall at the network edge", "Technical"],
+      ["Annual enterprise risk assessment", "Managerial"],
+      ["Security guard who checks badges at the lobby", "Operational"],
+      ["Perimeter fence with a locked gate", "Physical"],
+      ["MFA enforced on the VPN", "Technical"],
+      ["Quarterly phishing-awareness training for staff", "Operational"],
+    ],
+    e: "Technical = a machine does it. Managerial = a manager writes it. Operational = a person does it. Physical = you can touch it." },
+
+  { id: "pbq-types", d: 1, t: "Control Types", type: "match",
+    title: "Classify the controls by TYPE",
+    prompt: "Match each control to the control TYPE that best describes what it does.",
+    options: ["Preventive", "Deterrent", "Detective", "Corrective", "Compensating", "Directive"],
+    items: [
+      ["IPS that drops malicious packets", "Preventive"],
+      ["\"Trespassers will be prosecuted\" sign", "Deterrent"],
+      ["IDS that alerts the SOC", "Detective"],
+      ["Restoring a server from last night's backup", "Corrective"],
+      ["Isolating an unpatchable legacy server on its own VLAN", "Compensating"],
+      ["Acceptable use policy employees must sign", "Directive"],
+    ],
+    e: "IDS = detects, IPS = prevents. Deterrent discourages. Corrective fixes after the fact. Compensating substitutes when the main control isn't possible. Directive tells people what to do." },
+
+  { id: "pbq-authz", d: 1, t: "Authorization Models", type: "match",
+    title: "Identify the authorization model",
+    prompt: "For each access scenario, select the authorization model in use.",
+    options: ["DAC", "MAC", "Role-based", "Rule-based", "ABAC"],
+    items: [
+      ["A user shares their own OneDrive folder with two coworkers", "DAC"],
+      ["Analysts with a Secret clearance can only open files labeled Secret or lower", "MAC"],
+      ["Everyone in the \"Help Desk\" group can reset passwords", "Role-based"],
+      ["A firewall blocks all logins outside 7 AM–7 PM for everyone", "Rule-based"],
+      ["Access requires: Finance department + managed laptop + US location", "ABAC"],
+    ],
+    e: "Owner decides → DAC. Labels and clearance → MAC. Job title or group → Role-based. Time, IP, or firewall rule → Rule-based. Many attributes → ABAC." },
+
+  { id: "pbq-zta", d: 2, t: "ZT Architecture", type: "match",
+    title: "Build the Zero Trust architecture",
+    prompt: "Your company is moving to Zero Trust. Place each component or concept in the correct plane.",
+    options: ["Control plane", "Data plane"],
+    items: [
+      ["Policy Engine", "Control plane"],
+      ["Policy Administrator", "Control plane"],
+      ["Policy Enforcement Point", "Data plane"],
+      ["Adaptive identity", "Control plane"],
+      ["Implicit trust zone", "Data plane"],
+      ["Subject / System", "Data plane"],
+      ["Threat scope reduction", "Control plane"],
+    ],
+    e: "The control plane DECIDES: PE, PA, adaptive identity, threat scope reduction, and policy-driven access control. The data plane DOES: PEP, subject/system, and implicit trust zones." },
+
+  { id: "pbq-change", d: 2, t: "Change Management", type: "order",
+    title: "Order the change management lifecycle",
+    prompt: "A firewall firmware upgrade is planned. Put the change management steps from class in the correct order (first at the top).",
+    items: ["Submit the change request", "Approve (CAB review)", "Document the plan", "Test the change", "Implement the change", "Report / review the results"],
+    e: "Submit → Approve → Document → Test → Implement → Report. Have a backout plan ready during testing and implementation." },
+
+  { id: "pbq-sensors", d: 2, t: "Sensors & Lighting", type: "match",
+    title: "Pick the right sensor",
+    prompt: "The facilities team is securing a new data center. Choose the BEST sensor for each requirement.",
+    options: ["Photoelectric", "Passive infrared", "Pressure", "Acoustical", "Electromechanical", "Moisture / temperature", "Ultrasonic"],
+    items: [
+      ["Detect a person walking through a beam across the loading dock", "Photoelectric"],
+      ["Detect body heat moving in a dark hallway", "Passive infrared"],
+      ["Detect someone stepping on the mat inside the cage", "Pressure"],
+      ["Detect the sound of a window being smashed", "Acoustical"],
+      ["Detect a door opening and breaking a circuit", "Electromechanical"],
+      ["Detect a leaking chiller under the raised floor", "Moisture / temperature"],
+    ],
+    e: "Photoelectric = light beam. PIR = heat. Pressure = weight. Acoustical = noise. Electromechanical = broken circuit. Environmental sensors catch leaks and heat." },
+
+  { id: "pbq-deception", d: 2, t: "Deception Tech", type: "match",
+    title: "Deploy deception technology",
+    prompt: "Match each deployment to the deception technology it describes.",
+    options: ["Honeypot", "Honeynet", "Honeyfile", "Honeytoken"],
+    items: [
+      ["\"Payroll_Passwords.xlsx\" placed on a file share that alerts when opened", "Honeyfile"],
+      ["A fake AWS key committed to a repo that alerts when used", "Honeytoken"],
+      ["One fake SSH server in the DMZ", "Honeypot"],
+      ["A full decoy network of servers with intentional vulnerabilities", "Honeynet"],
+    ],
+    e: "Honeypot = one system. Honeynet = a network of them. Honeyfile = a fake file. Honeytoken = fake data or credentials." },
+
+  { id: "pbq-sig", d: 3, t: "Digital Signatures", type: "order",
+    title: "Sign and verify a message",
+    prompt: "Alice sends Bob a signed API payload. Put the signing and verifying steps in the correct order.",
+    items: [
+      "Alice hashes the message with SHA-2",
+      "Alice encrypts the hash with HER private key (creating the signature)",
+      "Alice sends the message + signature",
+      "Bob decrypts the signature with ALICE'S public key",
+      "Bob hashes the received message with SHA-2",
+      "Bob compares the two hashes. A match proves integrity, authenticity, and non-repudiation",
+    ],
+    e: "Hash → sign with the sender's private key → send → verify with the sender's public key → re-hash → compare." },
+
+  { id: "pbq-keys", d: 3, t: "Asymmetric in Action", type: "match",
+    title: "Which key?",
+    prompt: "Alice and Bob each have a key pair. For each task, select the key that is used.",
+    options: ["Alice's public key", "Alice's private key", "Bob's public key", "Bob's private key"],
+    items: [
+      ["Alice encrypts a message only Bob can read", "Bob's public key"],
+      ["Bob decrypts that message", "Bob's private key"],
+      ["Alice signs a contract", "Alice's private key"],
+      ["Bob verifies Alice's signature", "Alice's public key"],
+    ],
+    e: "Encrypt for secrecy with the RECEIVER's public key. Sign for proof with the SENDER's private key. Nobody ever uses someone else's private key." },
+
+  { id: "pbq-levels", d: 3, t: "Encryption Levels", type: "match",
+    title: "Choose the encryption level",
+    prompt: "Choose the BEST encryption level for each requirement.",
+    options: ["Full disk", "Partition", "File", "Database", "Record"],
+    items: [
+      ["Protect everything on executives' laptops if they're stolen", "Full disk"],
+      ["Encrypt only the rows with patient SSNs", "Record"],
+      ["Encrypt a single tax spreadsheet with Windows EFS", "File"],
+      ["Encrypt an entire cloud SQL instance using KMS keys", "Database"],
+      ["Encrypt only the D: section of a drive while still using C:", "Partition"],
+    ],
+    e: "FDE = the whole drive. Partition = one section, but watch for temp and swap leaks. File = individual files (EFS). Database = the whole DB. Record = individual rows, the most granular." },
+
+  { id: "pbq-tools", d: 3, t: "Crypto Tools", type: "match",
+    title: "Match the crypto tool",
+    prompt: "Match each requirement to the BEST cryptographic tool or technique.",
+    options: ["TPM", "HSM", "KMS", "Secure enclave", "Tokenization", "Key stretching"],
+    items: [
+      ["Store BitLocker keys on a single laptop and support secure boot", "TPM"],
+      ["Protect a CA's private keys in a tamper-resistant appliance", "HSM"],
+      ["Customer-managed keys in AWS for data at rest", "KMS"],
+      ["Keep Face ID data isolated even from the OS", "Secure enclave"],
+      ["Replace card numbers with vault-mapped placeholders", "Tokenization"],
+      ["Make weak passwords slow to brute-force with PBKDF2", "Key stretching"],
+    ],
+    e: "TPM = one device. HSM = enterprise key appliance. KMS = cloud key service. Secure enclave = CPU isolation. Tokenization = a token vault. Key stretching = repeated hashing." },
+
+  { id: "pbq-chain", d: 3, t: "PKI", type: "order",
+    title: "Build the chain of trust",
+    prompt: "Order the certificate chain from the TOP of trust down to the website certificate. Then place the CSR step where it belongs in getting that cert issued.",
+    items: [
+      "Root CA (self-signed, kept offline)",
+      "Intermediate CA signs certificates",
+      "Website owner generates a key pair and sends a CSR",
+      "Intermediate CA issues the website (leaf) certificate",
+      "Browser validates leaf → intermediate → trusted root",
+    ],
+    e: "The root vouches for the intermediate. The site sends a CSR containing its public key, the intermediate issues the leaf cert, and the browser walks the chain back to the root it trusts." },
+];

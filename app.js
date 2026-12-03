@@ -1,0 +1,1005 @@
+window.startApp = () => {
+"use strict";
+
+// ═════════════════════════ helpers & data ═════════════════════════
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const range = n => [...Array(n).keys()];
+const fmtTime = s => { s = Math.max(0, Math.round(s)); const h = s / 3600 | 0, m = (s % 3600) / 60 | 0, x = s % 60; return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); };
+const fmtDate = t => new Date(t).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+// Every key is stored per account (Cloud.ns = "u:<user id>:") and synced to Supabase.
+const load = (k, d) => { try { const v = JSON.parse(localStorage.getItem(Cloud.ns + k)); return v ?? d; } catch { return d; } };
+const save = (k, v) => { try { localStorage.setItem(Cloud.ns + k, JSON.stringify(v)); Cloud.touch(k); return true; } catch { return false; } };
+
+const K = { stats: "secplus-testing-stats-v1", passed: "secplus-passed-v1", best: "secplus-quiz-best-v1", attempts: "secplus-attempts-v2", active: "secplus-active-exam-v2", settings: "secplus-settings-v1" };
+const PASS = 750, MAX_STRIKES = 3, PBQ_PTS = 3;
+const EXAMS = { 50: { min: 60, pbq: 3 }, 85: { min: 90, pbq: 4 }, 100: { min: 90, pbq: 5 } };
+
+const SECTION = Object.fromEntries(NOTES.map(s => [s.id, s]));
+const TOPIC_SECTION = {};
+NOTES.forEach(s => s.topics.forEach(t => TOPIC_SECTION[t] = s));
+const qid = q => q.d + "|" + q.q;
+const nCorrect = q => q.n || 1;
+const isWatch = q => q.w || (TOPIC_SECTION[q.t] && TOPIC_SECTION[q.t].w);
+
+let stats = load(K.stats, {});
+// Section progress: a section counts as read ONLY when its quiz is passed (80%+).
+// Sections are unlocked in order: you can't open the next one until this one is passed.
+const QUIZ_PASS = 0.8, QUIZ_MAX = 10;
+let passed = new Set(load(K.passed, []));
+let quizBest = load(K.best, {});
+const savePassed = () => save(K.passed, [...passed]);
+const hasQuiz = s => s.topics.length > 0;
+const secPool = s => [...QUESTIONS.filter(q => s.topics.includes(q.t)), ...PBQS.filter(p => s.topics.includes(p.t))];
+const quizSize = s => Math.min(QUIZ_MAX, secPool(s).length);
+const frontier = () => { const i = NOTES.findIndex(s => !passed.has(s.id)); return i < 0 ? NOTES.length : i; };
+const isUnlocked = s => NOTES.indexOf(s) <= frontier();
+
+// theme
+// ── settings & device features ──
+const UA = navigator.userAgent;
+const IS_IPAD = /iPad/.test(UA) || (/Macintosh/.test(UA) && navigator.maxTouchPoints > 1);
+const IS_IOS = /iPhone|iPod/.test(UA) || IS_IPAD;
+const IS_MAC = /Macintosh/.test(UA) && !IS_IPAD;
+const IS_APPLE = IS_IOS || IS_MAC;
+const IS_SAFARI = /Safari\//.test(UA) && !/Chrome|Chromium|CriOS|FxiOS|Edg\//.test(UA);
+const isStandalone = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+const DEFAULT_SETTINGS = { theme: "auto", textSize: "md", font: "system", p3: true, dynType: false, pencilOnly: true, haptics: true };
+let settings = { ...DEFAULT_SETTINGS, ...load(K.settings, {}) };
+function applySettings() {
+  const h = document.documentElement;
+  const dark = settings.theme === "dark" || (settings.theme === "auto" && matchMedia("(prefers-color-scheme: dark)").matches);
+  h.classList.toggle("light", !dark);
+  h.dataset.size = settings.textSize;
+  h.dataset.font = IS_APPLE ? settings.font : "system";
+  h.classList.toggle("p3", IS_APPLE && settings.p3);
+  h.classList.toggle("dyn", IS_IOS && settings.dynType);
+  h.classList.toggle("apple", IS_APPLE);
+  const tc = document.querySelector('meta[name="theme-color"]'); if (tc) tc.content = dark ? "#0a0a0a" : "#fafafa";
+}
+const setSetting = (k, v) => { settings[k] = v; settings._at = Date.now(); save(K.settings, settings); applySettings(); };
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applySettings);
+applySettings();
+
+// ═════════════════════════ grading ═════════════════════════
+function grade(it) {
+  if (it.k === "mcq") {
+    const n = nCorrect(it.q), p = it.pick.slice().sort();
+    const ok = p.length === n && p.every((v, i) => v === i);
+    return { pts: ok ? 1 : 0, max: 1, frac: ok ? 1 : 0 };
+  }
+  const p = it.p;
+  let right = 0;
+  if (p.type === "match") p.items.forEach(([, a], i) => { if (it.ans[i] === a) right++; });
+  else it.arr.forEach((v, pos) => { if (v === pos) right++; });
+  const frac = right / p.items.length;
+  return { pts: frac * PBQ_PTS, max: PBQ_PTS, frac, right, of: p.items.length };
+}
+const answered = it => it.k === "mcq" ? it.pick.length === nCorrect(it.q) : it.p.type === "match" ? it.ans.every(a => a) : true;
+const topicOf = it => it.k === "mcq" ? it.q.t : it.p.t;
+const dayOf = it => it.k === "mcq" ? it.q.d : it.p.d;
+
+function newItem(x, isPbq) {
+  if (!isPbq) return { k: "mcq", q: x, order: shuffle(range(x.c.length)), pick: [] };
+  if (x.type === "match") return { k: "pbq", p: x, order: shuffle(range(x.items.length)), ans: x.items.map(() => "") };
+  let arr; do { arr = shuffle(range(x.items.length)); } while (arr.every((v, i) => v === i));
+  return { k: "pbq", p: x, arr };
+}
+
+// ═════════════════════════ shared question renderer ═════════════════════════
+// Renders an interactive question into `box`. onChange() fires after every edit.
+function renderInteractive(it, box, onChange) {
+  box.innerHTML = "";
+  if (it.k === "mcq") {
+    const q = it.q, n = nCorrect(q);
+    box.insertAdjacentHTML("beforeend", `<p class="qtext">${esc(q.q)}</p>${n > 1 ? `<p class="hint" style="margin-top:-8px">Select ${n} answers.</p>` : ""}<div class="choices"></div>`);
+    const list = $(".choices", box);
+    it.order.forEach((ci, i) => {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "choice" + (n > 1 ? " multi" : "") + (it.pick.includes(ci) ? " sel" : "");
+      b.innerHTML = `<span class="k">${"ABCDEF"[i]}</span><span></span>`;
+      b.lastChild.textContent = q.c[ci];
+      b.onclick = () => {
+        if (n === 1) it.pick = [ci];
+        else if (it.pick.includes(ci)) it.pick = it.pick.filter(x => x !== ci);
+        else if (it.pick.length < n) it.pick = [...it.pick, ci];
+        else it.pick = [...it.pick.slice(1), ci];
+        $$(".choice", list).forEach((el, j) => el.classList.toggle("sel", it.pick.includes(it.order[j])));
+        onChange();
+      };
+      list.appendChild(b);
+    });
+    return;
+  }
+  const p = it.p;
+  box.insertAdjacentHTML("beforeend", `<div class="pbqhead"><span class="tag red">Performance-based</span><span class="tag">${p.type === "match" ? "Match" : "Order"}</span></div>
+    <p class="qtext" style="margin-bottom:6px">${esc(p.title)}</p><p class="muted" style="margin-top:0">${esc(p.prompt)}</p>`);
+  if (p.type === "match") {
+    const tbl = document.createElement("table"); tbl.className = "match";
+    it.order.forEach(i => {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `<td></td><td><select><option value="">Select…</option>${p.options.map(o => `<option${it.ans[i] === o ? " selected" : ""}>${esc(o)}</option>`).join("")}</select></td>`;
+      tr.firstChild.textContent = p.items[i][0];
+      const sel = $("select", tr); sel.classList.toggle("filled", !!it.ans[i]);
+      sel.onchange = () => { it.ans[i] = sel.value; sel.classList.toggle("filled", !!sel.value); onChange(); };
+      tbl.appendChild(tr);
+    });
+    box.appendChild(tbl);
+  } else {
+    const ol = document.createElement("ol"); ol.className = "order";
+    box.insertAdjacentHTML("beforeend", `<p class="hint">Drag the steps, or use the arrows. First step goes at the top.</p>`);
+    const draw = () => {
+      ol.innerHTML = "";
+      it.arr.forEach((v, pos) => {
+        const li = document.createElement("li"); li.draggable = true; li.dataset.pos = pos;
+        li.innerHTML = `<span class="pos">${pos + 1}</span><span class="txt"></span><span class="mv"><button type="button" aria-label="Move up">▲</button><button type="button" aria-label="Move down">▼</button></span>`;
+        $(".txt", li).textContent = p.items[v];
+        const [up, dn] = $$("button", li);
+        up.disabled = pos === 0; dn.disabled = pos === it.arr.length - 1;
+        const mv = d => { const a = it.arr; [a[pos], a[pos + d]] = [a[pos + d], a[pos]]; draw(); onChange(); };
+        up.onclick = () => mv(-1); dn.onclick = () => mv(1);
+        li.ondragstart = e => { li.classList.add("drag"); e.dataTransfer.setData("text/plain", pos); };
+        li.ondragend = () => li.classList.remove("drag");
+        li.ondragover = e => { e.preventDefault(); li.classList.add("over"); };
+        li.ondragleave = () => li.classList.remove("over");
+        li.ondrop = e => {
+          e.preventDefault(); const from = +e.dataTransfer.getData("text/plain"); const a = it.arr;
+          const [x] = a.splice(from, 1); a.splice(pos, 0, x); draw(); onChange();
+        };
+        ol.appendChild(li);
+      });
+    };
+    draw(); box.appendChild(ol);
+  }
+}
+
+// Read-only review of an answered item (used in results + practice feedback).
+function reviewHTML(it, num) {
+  const g = grade(it), topic = topicOf(it), sec = TOPIC_SECTION[topic];
+  const status = g.frac === 1 ? `<span class="tag good">✓ Correct</span>` : g.frac > 0 ? `<span class="tag" style="color:var(--warn);background:var(--warn-bg);border-color:transparent">◐ Partial ${g.right}/${g.of}</span>` : `<span class="tag bad">✗ ${it.k === "mcq" && !it.pick.length ? "Unanswered" : "Incorrect"}</span>`;
+  const beyond = it.k === "mcq" && it.q.x ? `<span class="tag info">Beyond your notes</span>` : "";
+  let body = "", ex;
+  if (it.k === "mcq") {
+    const q = it.q, n = nCorrect(q);
+    body = `<p class="qtext" style="font-size:1rem">${esc(q.q)}</p><div class="choices">` + it.order.map((ci, i) => {
+      const correct = ci < n, mine = it.pick.includes(ci);
+      const cls = correct ? "right" : mine ? "wrong" : "";
+      const who = correct && mine ? "✓ Your answer" : correct ? "✓ Correct answer" : mine ? "✗ Your answer" : "";
+      return `<button class="choice ${cls}" disabled><span class="k">${"ABCDEF"[i]}</span><span>${esc(q.c[ci])}</span><span class="who">${who}</span></button>`;
+    }).join("") + `</div>`;
+    ex = q.e;
+  } else {
+    const p = it.p;
+    body = `<p class="qtext" style="font-size:1rem">${esc(p.title)}</p><p class="muted" style="margin-top:-8px">${esc(p.prompt)}</p>`;
+    if (p.type === "match") {
+      body += `<table class="rvtable"><tr><th>Item</th><th>Your answer</th><th>Correct answer</th></tr>` + p.items.map(([txt, a], i) => {
+        const ok = it.ans[i] === a;
+        return `<tr><td>${esc(txt)}</td><td class="${ok ? "ok" : "no"}">${ok ? "✓" : "✗"} ${esc(it.ans[i] || "(blank)")}</td><td>${esc(a)}</td></tr>`;
+      }).join("") + `</table>`;
+    } else {
+      body += `<table class="rvtable"><tr><th>#</th><th>Your order</th><th>Correct order</th></tr>` + p.items.map((txt, pos) => {
+        const ok = it.arr[pos] === pos;
+        return `<tr><td>${pos + 1}</td><td class="${ok ? "ok" : "no"}">${ok ? "✓" : "✗"} ${esc(p.items[it.arr[pos]])}</td><td>${esc(txt)}</td></tr>`;
+      }).join("") + `</table>`;
+    }
+    ex = p.e;
+  }
+  const cls = g.frac === 1 ? "good" : g.frac > 0 ? "part" : "bad";
+  return `<div class="rv" data-st="${g.frac === 1 ? "right" : "wrong"}" data-k="${it.k}">
+    <div class="top">${num != null ? `<b style="color:var(--ink)">Q${num}</b>` : ""} ${status} ${beyond} <span>Day ${dayOf(it)} · ${esc(topic)}</span>${sec && sec.obj ? `<span class="faint">· Obj ${sec.obj}</span>` : ""}</div>
+    ${body}
+    <div class="explain ${cls}"><b>Why:</b> ${esc(ex)}</div>
+    ${sec ? `<a class="notelink" href="#/notes/${sec.id}">📖 Go to your notes: Day ${sec.day} · ${esc(sec.title)} →</a>` : ""}
+  </div>`;
+}
+
+// ═════════════════════════ router ═════════════════════════
+const view = $("#view");
+const routes = [];
+const route = (re, fn) => routes.push([re, fn]);
+
+function navHTML(path) {
+  const on = p => path === p || (p !== "/" && path.startsWith(p)) ? " on" : "";
+  const days = noteDays().map(([d, n]) => `<a class="sub${path.startsWith("/notes") && curDay === +d ? " on" : ""}" href="#/notes/${NOTES.find(s => s.day == d).id}">Day ${d}: ${esc(n)}</a>`).join("");
+  return `<a class="${on("/") && path === "/" ? "on" : ""}" href="#/">🏠 Dashboard</a>
+    <div class="grp">Course</div>
+    <a class="${on("/notes")}" href="#/notes">📚 Notes</a>${days}
+    <a class="${on("/watchlist")}" href="#/watchlist">⭐ Exam Watchlist</a>
+    <div class="grp">Test yourself</div>
+    <a class="${on("/practice")}" href="#/practice">✏️ Practice quiz</a>
+    <a class="${on("/exam")}" href="#/exam">🛡️ Practice exam</a>
+    <a class="${on("/results")}" href="#/results">📊 Score reports</a>
+    <div class="grp">Account</div>
+    <a class="${on("/settings")}" href="#/settings">⚙️ Settings</a>`;
+}
+let curDay = 1;
+const noteDays = () => Object.entries(DAYS).filter(([d]) => NOTES.some(s => s.day == d));
+
+function router() {
+  if (activeExam()) { enforceExamRoute(); return; }
+  const path = location.hash.replace(/^#/, "") || "/";
+  stopCheckMedia();
+  for (const [re, fn] of routes) {
+    const m = path.match(re);
+    if (m) { fn(...m.slice(1)); $("#nav").innerHTML = navHTML(path); window.scrollTo(0, 0); return; }
+  }
+  location.hash = "#/";
+}
+window.addEventListener("hashchange", router);
+
+// ═════════════════════════ dashboard ═════════════════════════
+const attempts = () => load(K.attempts, []);
+
+route(/^\/$/, () => {
+  const at = attempts();
+  const best = at.length ? Math.max(...at.map(a => a.scaled)) : null;
+  const last = at[0];
+  const readPct = NOTES.length ? Math.round(passed.size / NOTES.length * 100) : 0;
+  const totalQ = QUESTIONS.length + PBQS.length;
+
+  // weakest topics across all exams + practice stats
+  const tp = {};
+  at.forEach(a => a.items.forEach(it => { const t = topicOf(it); const g = grade(it); (tp[t] ||= { r: 0, n: 0 }); tp[t].r += g.frac; tp[t].n++; }));
+  const weak = Object.entries(tp).filter(([, v]) => v.n >= 2).map(([t, v]) => [t, v.r / v.n]).sort((a, b) => a[1] - b[1]).slice(0, 5);
+
+  view.innerHTML = `
+  <div class="hero between"><div><h1>Welcome back to <span class="grad">Security+</span></h1>
+    <div class="muted">CompTIA Security+ SY0-701 · Days 1–${Math.max(...Object.keys(DAYS).map(Number))} of your notebook</div></div>
+    <a class="btn" href="#/exam">Start a practice exam</a></div>
+
+  <div class="grid g4">
+    <div class="card tile"><div class="n">${at.length}</div><div class="l">Practice exams taken</div></div>
+    <div class="card tile"><div class="n">${best ?? "—"}</div><div class="l">Best score${best != null ? (best >= PASS ? " · ✓ passing" : " · below 750") : ""}</div></div>
+    <div class="card tile"><div class="n">${last ? last.scaled : "—"}</div><div class="l">Last score${last ? " · " + fmtDate(last.date) : ""}</div></div>
+    <div class="card tile"><div class="n">${readPct}%</div><div class="l">Sections passed (${passed.size}/${NOTES.length})</div></div>
+  </div>
+
+  <div class="grid g2" style="margin-top:14px">
+    <div class="card"><div class="between"><h2 style="margin:0">Score trend</h2><span class="hint">Scaled 100–900 · pass line 750</span></div>
+      <div style="margin-top:16px">${at.length ? trendHTML(at.slice(0, 12).reverse()) : `<p class="muted">No exams yet. Take one and your scores show up here.</p>`}</div></div>
+    <div class="card"><h2>Weakest topics</h2>${weak.length ? `<div class="list">${weak.map(([t, p]) => { const s = TOPIC_SECTION[t]; return `<a class="li" href="#/notes/${s ? s.id : ""}"><span>${esc(t)} <span class="faint">· Day ${s ? s.day : "?"}</span></span><span class="muted">${Math.round(p * 100)}%<span class="meter"><div style="width:${p * 100}%"></div></span></span></a>`; }).join("")}</div>`
+      : `<p class="muted">After your first exam, the topics you miss most will show up here with links to the notes.</p>`}</div>
+  </div>
+
+  <h2 style="margin:28px 0 12px">Course modules</h2>
+  <div class="grid g3">${noteDays().map(([d, name]) => {
+    const secs = NOTES.filter(s => s.day == d), r = secs.filter(s => passed.has(s.id)).length;
+    const nq = QUESTIONS.filter(q => q.d == d).length + PBQS.filter(p => p.d == d).length;
+    return `<a class="card module" href="#/notes/${secs[0].id}"><div class="day">Day ${d}</div><h2 style="margin:4px 0 6px">${esc(name)}</h2>
+      <div class="muted" style="font-size:.9rem">${esc(DAY_SUMMARIES[d] || "")}</div>
+      <div class="between hint" style="margin-top:12px"><span>${secs.length} sections · ${nq} questions</span><span>${r}/${secs.length} passed</span></div>
+      <div class="prog"><div style="width:${r / secs.length * 100}%"></div></div></a>`;
+  }).join("")}</div>
+
+  <div class="grid g2" style="margin-top:14px">
+    <div class="card"><div class="between"><h2 style="margin:0">⭐ Exam Watchlist</h2><a href="#/watchlist">See all</a></div>
+      <div class="list" style="margin-top:8px">${WATCHLIST.slice(0, 6).map(([t, id]) => `<a class="li" href="#/notes/${id}"><span>${t}</span><span class="faint">›</span></a>`).join("")}</div></div>
+    <div class="card"><h2>Question bank</h2>
+      <p class="muted" style="margin-top:0">${totalQ} questions: ${QUESTIONS.length} multiple choice (${QUESTIONS.filter(q => q.n).length} "choose two") and ${PBQS.length} performance-based. ${QUESTIONS.filter(q => q.x).length} are tagged <span class="tag info">Beyond your notes</span>: SY0-701 objective items your notes don't cover yet.</p>
+      <div class="row"><a class="btn ghost" href="#/practice">Practice by topic</a><a class="btn ghost" href="#/results">Score reports</a></div></div>
+  </div>`;
+  bindTrend();
+});
+
+function trendHTML(list) {
+  const y = v => (v - 100) / 800 * 100; // % height on 100–900 scale
+  return `<div class="trend">
+    <div class="axis">${[900, 750, 500, 100].map(v => `<span style="top:${100 - y(v)}%">${v}</span>`).join("")}</div>
+    <div class="grid0"></div>
+    <div class="ref" style="bottom:calc(22px + (100% - 22px) * ${y(PASS) / 100})"><b>750 pass</b></div>
+    ${list.map((a, i) => `<div class="col" data-tip="${esc(`${a.scaled} · ${a.scaled >= PASS ? "✓ Pass" : "✗ Fail"} · ${a.len} Qs · ${fmtDate(a.date)}`)}"><div class="b" style="height:${y(a.scaled)}%"></div><span class="x">#${attempts().length - list.length + i + 1}</span></div>`).join("")}
+  </div>`;
+}
+function bindTrend() {
+  let tip;
+  $$(".trend .col").forEach(c => {
+    c.onmouseenter = () => { tip = document.createElement("div"); tip.className = "charttip"; tip.textContent = c.dataset.tip; document.body.appendChild(tip); };
+    c.onmousemove = e => { if (tip) { tip.style.left = e.clientX + 12 + "px"; tip.style.top = e.clientY - 34 + "px"; } };
+    c.onmouseleave = () => { tip && tip.remove(); tip = null; };
+  });
+}
+
+// ═════════════════════════ notes ═════════════════════════
+function notesBanner() {
+  const st = window.NOTES_STATUS || {};
+  if (st.error) return `<div class="callout warn">⚠️ Couldn't load your notes from Notion: ${esc(st.error)}. Check that the <code>NOTION_TOKEN</code> secret is set in Supabase and that the notebook page is shared with the integration.</div>`;
+  const when = st.feed && st.feed.updated ? new Date(st.feed.updated).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
+  return `<div class="between hint" style="margin:4px 0 6px"><span>🔄 Synced live from your Notion notebook${when ? " · " + when : ""}</span><button class="btn ghost" id="notesRefresh" style="padding:6px 12px">Check Notion now</button></div>`;
+}
+document.addEventListener("click", async e => {
+  if (e.target.id !== "notesRefresh") return;
+  e.target.disabled = true; e.target.textContent = "Checking…";
+  try { const f = await Cloud.loadNotes(true); localStorage.setItem(Cloud.ns + "secplus-notion-cache-v1", JSON.stringify(f)); location.reload(); }
+  catch (err) { e.target.textContent = "Failed: " + err.message; }
+});
+let mermaidLoading = null;
+function renderMermaid() {
+  if (!document.querySelector(".note pre.mermaid")) return;
+  mermaidLoading ||= import("https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.esm.min.mjs").then(m => { m.default.initialize({ startOnLoad: false, theme: document.documentElement.classList.contains("light") ? "default" : "dark" }); return m.default; });
+  mermaidLoading.then(m => m.run({ querySelector: ".note pre.mermaid" })).catch(() => {});
+}
+route(/^\/notes$/, () => {
+  view.innerHTML = `<h1>Course notes</h1><p class="muted">From your CompTIA Security+ Notebook. One module per class day.</p>
+  ${notesBanner()}${noteDays().map(([d, name]) => `<div class="card" style="margin-top:14px"><div class="between"><h2 style="margin:0">Day ${d}: ${esc(name)}</h2><a class="btn ghost" href="#/practice/day-${d}">Quiz me on Day ${d}</a></div>
+    <p class="muted">${esc(DAY_SUMMARIES[d] || "")}</p>
+    <div class="list">${NOTES.filter(s => s.day == d).map(s => `<a class="li" href="#/notes/${s.id}"><span>${passed.has(s.id) ? "✓ " : isUnlocked(s) ? "▶ " : "🔒 "}${esc(s.title)} ${s.w ? '<span class="tag star">⭐ Watchlist</span>' : ""}</span><span class="faint">${s.obj ? "Obj " + s.obj : ""}</span></a>`).join("")}</div></div>`).join("")}`;
+});
+
+route(/^\/notes\/([\w-]+)$/, id => {
+  const s = SECTION[id]; if (!s) { location.hash = "#/notes"; return; }
+  curDay = s.day;
+  const daySecs = NOTES.filter(x => x.day === s.day), i = daySecs.indexOf(s);
+  const gi = NOTES.indexOf(s), prev = NOTES[gi - 1], next = NOTES[gi + 1];
+  const tabs = `<div class="faint" style="font-size:.85rem"><a href="#/notes">Notes</a> › Day ${s.day}: ${esc(DAYS[s.day])}</div>
+  <div class="tabs">${noteDays().map(([d, n]) => `<a class="${+d === s.day ? "on" : ""}" href="#/notes/${NOTES.find(x => x.day == d).id}">Day ${d} · ${esc(n)}</a>`).join("")}</div>`;
+
+  if (!isUnlocked(s)) {
+    const need = NOTES[frontier()];
+    view.innerHTML = tabs + `<div class="card lockpage"><div style="font-size:2.4rem">🔒</div><h1>${esc(s.title)}</h1>
+      <p class="muted">This section is locked. Sections unlock in order: pass each section's quiz with <b>${QUIZ_PASS * 100}% or higher</b> to open the next one.</p>
+      <p>Next up: <b>Day ${need.day} · ${esc(need.title)}</b></p>
+      <div class="row" style="justify-content:center"><a class="btn" href="#/notes/${need.id}">Go to ${esc(need.title)} ›</a></div></div>`;
+    return;
+  }
+
+  const done = passed.has(id), n = quizSize(s), best = quizBest[id];
+  const status = done ? `<span class="tag good">✓ Passed${best != null ? " · best " + best + "%" : ""}</span>`
+    : best != null ? `<span class="tag bad">✗ Not passed yet · best ${best}%</span>` : `<span class="tag">Not attempted</span>`;
+  const quizBtn = hasQuiz(s)
+    ? `<a class="btn${done ? " ghost" : ""}" href="#/practice/${s.id}">${done ? "Retake section quiz" : `Take the section quiz (${n} Qs)`}</a>`
+    : done ? "" : `<button class="btn" id="markDone" type="button">Mark complete &amp; continue ›</button>`;
+  const nextBtn = !next ? "<span></span>" : done
+    ? `<a class="btn ghost" href="#/notes/${next.id}">${esc(next.title)} ›</a>`
+    : `<span class="btn ghost locked" title="Pass this section's quiz to unlock">🔒 ${esc(next.title)}</span>`;
+  const dayDone = daySecs.filter(x => passed.has(x.id)).length;
+  const dayWatch = WATCHLIST.filter(([, wid]) => SECTION[wid].day === s.day);
+
+  view.innerHTML = tabs + `
+  <div class="reader">
+    <div class="toc"><input id="noteSearch" placeholder="Search all notes…" autocomplete="off"><div id="tocList"></div></div>
+    <article class="note">
+      <div class="row" style="margin-bottom:6px">${s.w ? '<span class="tag star">⭐ Exam Watchlist</span>' : ""}${s.obj ? `<span class="tag">SY0-701 Obj ${s.obj}</span>` : ""}<span class="faint" style="font-size:.85rem">Section ${i + 1} of ${daySecs.length}</span></div>
+      <h1>${esc(s.title)}</h1>
+      ${i === 0 && DAY_SUMMARIES[s.day] ? `<div class="callout">🎯 <b>Day ${s.day} in one sentence:</b> ${esc(DAY_SUMMARIES[s.day])}</div>` : ""}
+      ${s.html}
+      <div class="notefoot">
+        ${prev ? `<a class="btn ghost" href="#/notes/${prev.id}">‹ ${esc(prev.title)}</a>` : "<span></span>"}
+        ${quizBtn}
+        ${nextBtn}
+      </div>
+    </article>
+    <aside class="rail">
+      <div class="card">
+        <h2>${hasQuiz(s) ? "Section quiz" : "Section status"}</h2>
+        <div style="margin-bottom:10px">${status}</div>
+        <p class="hint" style="margin-top:0">${hasQuiz(s)
+          ? `${n} questions from this section. Score <b>${QUIZ_PASS * 100}%+</b> to mark it read and unlock ${next ? `<b>${esc(next.title)}</b>` : "the end of the course"}.`
+          : `This section has no quiz. Mark it complete after reading to unlock ${next ? `<b>${esc(next.title)}</b>` : "the end of the course"}.`}</p>
+        ${quizBtn.replace('id="markDone"', 'id="markDone2"')}
+      </div>
+      <div class="card">
+        <div class="between"><h2 style="margin:0">Day ${s.day} progress</h2><span class="hint">${dayDone}/${daySecs.length}</span></div>
+        <div class="prog" style="margin:10px 0 6px"><div style="width:${dayDone / daySecs.length * 100}%"></div></div>
+        <div class="steps">${daySecs.map(x => { const st = passed.has(x.id) ? "✓" : isUnlocked(x) ? "▶" : "🔒"; return `<a class="${x.id === id ? "on" : ""} ${st === "🔒" ? "lk" : ""}" href="#/notes/${x.id}"><span class="ck">${st}</span><span>${esc(x.title)}</span></a>`; }).join("")}</div>
+      </div>
+      ${dayWatch.length ? `<div class="card"><h2>⭐ Day ${s.day} on the exam</h2><div class="list">${dayWatch.map(([t, wid]) => `<a class="li" style="font-size:.86rem" href="#/notes/${wid}"><span>${t}</span></a>`).join("")}</div></div>` : ""}
+    </aside>
+  </div>`;
+  const md = () => { passed.add(id); savePassed(); router(); };
+  ["#markDone", "#markDone2"].forEach(sel => { const b = $(sel); if (b) b.onclick = md; });
+  const toc = $("#tocList");
+  const drawToc = term => {
+    const t = term.trim().toLowerCase();
+    const list = t ? NOTES.filter(x => (x.title + " " + x.html.replace(/<[^>]+>/g, " ")).toLowerCase().includes(t)) : daySecs;
+    toc.innerHTML = (t ? `<div class="hint" style="margin:0 0 6px 4px">${list.length} match${list.length === 1 ? "" : "es"}</div>` : "") +
+      list.map(x => { const st = passed.has(x.id) ? "✓" : isUnlocked(x) ? "" : "🔒"; return `<a class="${x.id === id ? "on" : ""} ${st === "🔒" ? "lk" : ""}" href="#/notes/${x.id}"><span class="ck">${st}</span><span>${t ? `<span class="faint">D${x.day}</span> ` : ""}${esc(x.title)}${x.w ? " ⭐" : ""}</span></a>`; }).join("");
+  };
+  drawToc("");
+  $("#noteSearch").oninput = e => drawToc(e.target.value);
+  renderMermaid();
+});
+
+route(/^\/watchlist$/, () => {
+  view.innerHTML = `<h1>⭐ Exam Watchlist</h1><p class="muted">The exam-heavy topics flagged in your notebook. Each one links to its notes.</p>
+  <div class="card"><div class="list">${WATCHLIST.map(([t, id]) => { const s = SECTION[id]; return `<a class="li" href="#/notes/${id}"><span>${t}</span><span class="faint" style="white-space:nowrap">Day ${s.day} ›</span></a>`; }).join("")}</div></div>
+  <div class="row" style="margin-top:16px"><a class="btn" href="#/practice/watchlist">Quiz me on the Watchlist</a></div>`;
+});
+
+// ═════════════════════════ practice (untimed, instant feedback) ═════════════════════════
+let prac = null;
+route(/^\/practice$/, () => {
+  const sel = new Set(NOTES.filter(s => s.topics.length).map(s => s.id));
+  let count = 20;
+  view.innerHTML = `<h1>Practice quiz</h1><p class="muted">Untimed and not proctored. You see the answer and explanation after each question. To take a real-style test, use <a href="#/exam">Practice exam</a>.</p>
+  <div class="card"><div class="between"><h2 style="margin:0">Sections</h2><div class="row"><button class="chip" id="pAll">All</button><button class="chip" id="pNone">None</button></div></div>
+    <div id="pSecs" style="margin-top:10px"></div></div>
+  <div class="card" style="margin-top:14px"><h2>Options</h2>
+    <div class="row" id="pCount">${[10, 20, 30, 50, "All"].map(c => `<button class="chip" data-c="${c}" aria-pressed="${c === count}">${c}</button>`).join("")}</div>
+    <label class="check" style="margin-top:12px"><input type="checkbox" id="pWeak"> Questions I've missed before come first</label>
+    <label class="check" style="margin-top:6px"><input type="checkbox" id="pPbq" checked> Include performance-based questions</label>
+    <p class="hint" id="pInfo"></p>
+    <button class="btn" id="pGo">Start practice</button></div>`;
+  const draw = () => {
+    $("#pSecs").innerHTML = noteDays().map(([d, n]) => `<div style="margin:10px 0 4px" class="faint">Day ${d}: ${esc(n)}</div><div class="row">` +
+      NOTES.filter(s => s.day == d && s.topics.length).map(s => `<button class="chip" data-id="${s.id}" aria-pressed="${sel.has(s.id)}">${esc(s.title)}</button>`).join("") + `</div>`).join("");
+    $$("#pSecs .chip").forEach(b => b.onclick = () => { sel.has(b.dataset.id) ? sel.delete(b.dataset.id) : sel.add(b.dataset.id); draw(); });
+    const pool = poolFor([...sel], $("#pPbq").checked);
+    $("#pInfo").textContent = `${pool.length} questions available.`;
+    $("#pGo").disabled = !pool.length;
+  };
+  $("#pAll").onclick = () => { NOTES.forEach(s => s.topics.length && sel.add(s.id)); draw(); };
+  $("#pNone").onclick = () => { sel.clear(); draw(); };
+  $("#pPbq").onchange = draw;
+  $$("#pCount .chip").forEach(b => b.onclick = () => { count = b.dataset.c === "All" ? "All" : +b.dataset.c; $$("#pCount .chip").forEach(x => x.setAttribute("aria-pressed", x === b)); });
+  $("#pGo").onclick = () => startPractice(poolFor([...sel], $("#pPbq").checked), count, $("#pWeak").checked, "Custom practice");
+  draw();
+});
+
+function poolFor(secIds, withPbq) {
+  const topics = new Set(secIds.flatMap(id => SECTION[id].topics));
+  return [...QUESTIONS.filter(q => topics.has(q.t)).map(q => [q, false]), ...(withPbq ? PBQS.filter(p => topics.has(p.t)).map(p => [p, true]) : [])];
+}
+
+route(/^\/practice\/([\w-]+)$/, key => {
+  let ids, label;
+  if (key === "watchlist") { ids = NOTES.filter(s => s.w).map(s => s.id); label = "Exam Watchlist"; }
+  else if (key.startsWith("day-")) { const d = +key.slice(4); ids = NOTES.filter(s => s.day === d).map(s => s.id); label = `Day ${d}: ${DAYS[d]}`; }
+  else if (key === "missed" && prac && prac.missed) { return startPractice(prac.missed, "All", false, "Retry missed"); }
+  else if (SECTION[key]) {
+    const sec = SECTION[key];
+    if (!isUnlocked(sec) || !hasQuiz(sec)) { location.hash = "#/notes/" + key; return; }
+    return startPractice(poolFor([key], true), QUIZ_MAX, false, "Section quiz · " + sec.title, key);
+  }
+  else { location.hash = "#/practice"; return; }
+  startPractice(poolFor(ids, true), 25, false, label);
+});
+
+function startPractice(pool, count, weakFirst, label, gate) {
+  let list = shuffle(pool);
+  if (weakFirst) { const r = ([q, p]) => { if (p) return .5; const s = stats[qid(q)]; return s ? (s.miss + 1) / (s.seen + 2) : .5; }; list.sort((a, b) => r(b) - r(a)); }
+  if (count !== "All") list = list.slice(0, count);
+  list.sort((a, b) => b[1] - a[1]); // PBQs first
+  prac = { label, gate, i: 0, items: list.map(([x, p]) => newItem(x, p)), checked: false };
+  drawPractice();
+}
+
+function drawPractice() {
+  const it = prac.items[prac.i], N = prac.items.length;
+  view.innerHTML = `<div class="between"><div><div class="faint" style="font-size:.85rem">Practice · ${esc(prac.label)}</div><h2 style="margin:4px 0 0">Question ${prac.i + 1} of ${N}</h2></div>
+    <a class="btn ghost" href="#/practice" id="pQuit">${prac.gate ? "Quit quiz" : "End practice"}</a></div>
+    <div class="prog" style="margin:12px 0 18px"><div style="width:${prac.i / N * 100}%"></div></div>
+    <div class="card"><div id="pQ"></div><div id="pFb"></div>
+    <div class="between" style="margin-top:16px"><span class="hint">${it.k === "mcq" ? "Press A–D to pick, then Enter to check." : ""}</span><button class="btn" id="pBtn" disabled>Check answer</button></div></div>`;
+  prac.checked = false;
+  const btn = $("#pBtn");
+  renderInteractive(it, $("#pQ"), () => { btn.disabled = !answered(it); });
+  btn.disabled = !answered(it);
+  $("#pQuit").onclick = e => { e.preventDefault(); practiceSummary(); };
+  btn.onclick = () => {
+    if (!prac.checked) {
+      prac.checked = true;
+      const g = grade(it);
+      if (it.k === "mcq") { const s = stats[qid(it.q)] ||= { seen: 0, miss: 0 }; s.seen++; if (g.frac < 1) s.miss++; save(K.stats, stats); }
+      it.done = true;
+      $("#pQ").innerHTML = ""; $("#pFb").innerHTML = reviewHTML(it);
+      btn.textContent = prac.i === N - 1 ? "See summary" : "Next question ›"; btn.focus();
+    } else if (prac.i < N - 1) { prac.i++; drawPractice(); }
+    else practiceSummary();
+  };
+}
+
+function practiceSummary() {
+  const done = prac.items.filter(i => i.done);
+  const gate = prac.gate && SECTION[prac.gate];
+  if (!done.length) { location.hash = gate ? "#/notes/" + gate.id : "#/practice"; router(); return; }
+  const pts = done.reduce((a, i) => a + grade(i).frac, 0);
+  prac.missed = done.filter(i => grade(i).frac < 1).map(i => [i.k === "mcq" ? i.q : i.p, i.k === "pbq"]);
+  // Section quizzes are scored over ALL questions (quitting early counts the rest as wrong).
+  const pct = Math.round(pts / (gate ? prac.items.length : done.length) * 100);
+  let head;
+  if (gate) {
+    const ok = pct >= QUIZ_PASS * 100;
+    quizBest[gate.id] = Math.max(quizBest[gate.id] || 0, pct); save(K.best, quizBest);
+    const wasNew = ok && !passed.has(gate.id);
+    if (ok) { passed.add(gate.id); savePassed(); }
+    const next = NOTES[NOTES.indexOf(gate) + 1];
+    head = `<div class="card report"><div class="faint" style="font-size:.8rem;letter-spacing:.08em;text-transform:uppercase">Section quiz</div><h1 style="margin-top:4px">${esc(gate.title)}</h1>
+      <div class="grid g3" style="align-items:center;margin-top:12px"><div><div class="hint">Your score</div><div class="bigscore">${pct}%</div></div>
+      <div><div class="hint">Needed to pass</div><div class="bigscore" style="color:var(--muted)">${QUIZ_PASS * 100}%</div></div>
+      <div><div class="verdict ${ok ? "pass" : "fail"}">${ok ? "✓ PASSED" : "✗ NOT PASSED"}</div></div></div>
+      <p>${ok ? (wasNew ? `This section is now marked as read.${next ? ` <b>${esc(next.title)}</b> is unlocked.` : " You've finished every section."}` : "Passed again. Nice.")
+        : `You need ${QUIZ_PASS * 100}% to mark this section as read and unlock the next one. Review what you missed below, re-read the notes, and retake it. You'll get a fresh set of questions.`}</p>
+      <div class="row">${ok && next ? `<a class="btn" href="#/notes/${next.id}">Continue to ${esc(next.title)} ›</a>` : ""}
+        <a class="btn${ok ? " ghost" : ""}" href="#/notes/${gate.id}">‹ Back to the notes</a>
+        ${!ok ? `<button class="btn ghost" id="pRetake">Retake quiz</button>` : ""}</div></div>`;
+  } else {
+    head = `<h1>Practice summary</h1><div class="card"><div class="bigscore">${pct}%</div>
+    <p class="muted">${esc(prac.label)} · ${done.length} answered · ${prac.missed.length} missed</p>
+    <div class="row"><a class="btn ghost" href="#/practice">New practice</a>${prac.missed.length ? `<a class="btn" href="#/practice/missed">Retry the ${prac.missed.length} I missed</a>` : ""}</div></div>`;
+  }
+  view.innerHTML = head + `
+    <div class="card" style="margin-top:14px"><h2>Review</h2>${done.map((it, i) => reviewHTML(it, i + 1)).join("")}</div>`;
+  const rt = $("#pRetake"); if (rt) rt.onclick = () => { location.hash = "#/practice/" + gate.id; router(); };
+  window.scrollTo(0, 0);
+}
+
+document.addEventListener("keydown", e => {
+  if (!prac || activeExam() || !$("#pBtn") || e.ctrlKey || e.metaKey || e.altKey || /select|input/i.test(e.target.tagName)) return;
+  const idx = "abcdef".indexOf(e.key.toLowerCase());
+  const ch = $$("#pQ .choice");
+  if (idx >= 0 && ch[idx] && !prac.checked) ch[idx].click();
+  else if (e.key === "Enter" && !$("#pBtn").disabled && e.target.id !== "pBtn") { e.preventDefault(); $("#pBtn").click(); }
+});
+
+// ═════════════════════════ score reports ═════════════════════════
+route(/^\/results$/, () => {
+  const at = attempts();
+  view.innerHTML = `<h1>Score reports</h1><p class="muted">Every practice exam you've finished, newest first. Saved in this browser.</p>
+  <div class="card">${at.length ? `<table class="plain"><tr><th>Date</th><th>Exam</th><th>Result</th><th class="num">Score</th><th></th></tr>${at.map(a => `<tr><td>${fmtDate(a.date)}</td><td>${a.len} questions${a.endReason !== "submitted" ? ` <span class="tag ${a.endReason === "terminated" ? "bad" : ""}">${a.endReason === "terminated" ? "Ended by proctor" : "Time expired"}</span>` : ""}</td><td>${a.scaled >= PASS ? '<span class="ok">✓ Pass</span>' : '<span class="no">✗ Fail</span>'}</td><td class="num"><b>${a.scaled}</b></td><td class="num"><a href="#/results/${a.id}">View report ›</a></td></tr>`).join("")}</table>`
+    : `<p class="muted">No exams yet.</p><a class="btn" href="#/exam">Take a practice exam</a>`}</div>`;
+});
+
+route(/^\/results\/(\w+)$/, id => {
+  const a = attempts().find(x => x.id === id); if (!a) { location.hash = "#/results"; return; }
+  const pass = a.scaled >= PASS;
+  // objectives missed (CompTIA reports list the objectives where you missed questions)
+  const obj = {};
+  a.items.forEach(it => { const s = TOPIC_SECTION[topicOf(it)]; const o = s && s.obj || "—"; const g = grade(it); (obj[o] ||= { r: 0, n: 0 }); obj[o].n += g.max; obj[o].r += g.pts; });
+  const missedObj = Object.entries(obj).filter(([, v]) => v.r < v.n).sort();
+  const tp = {};
+  a.items.forEach(it => { const t = topicOf(it); const g = grade(it); (tp[t] ||= { r: 0, n: 0, d: dayOf(it) }); tp[t].r += g.frac; tp[t].n++; });
+  const mcq = a.items.filter(i => i.k === "mcq"), pbq = a.items.filter(i => i.k === "pbq");
+  const mcqRight = mcq.filter(i => grade(i).frac === 1).length;
+  const pbqPts = pbq.reduce((s, i) => s + grade(i).pts, 0);
+  const strikes = a.log.filter(l => l.strike).length;
+
+  view.innerHTML = `
+  <div class="between noprint"><a href="#/results">‹ All score reports</a><button class="btn ghost" onclick="print()">Print / save PDF</button></div>
+  <div class="card report" style="margin-top:12px">
+    <div class="faint" style="font-size:.8rem;letter-spacing:.08em;text-transform:uppercase">Score report · practice exam</div>
+    <h1 style="margin-top:4px">CompTIA Security+ (SY0-701)</h1>
+    <div class="muted">${fmtDate(a.date)} · ${a.len} questions · ${a.minutes} min allowed · time used ${fmtTime(a.usedSec)}</div>
+    <div class="grid g3" style="margin-top:20px;align-items:center">
+      <div><div class="hint">Your score</div><div class="bigscore">${a.scaled}</div></div>
+      <div><div class="hint">Passing score</div><div class="bigscore" style="color:var(--muted)">${PASS}</div></div>
+      <div><div class="hint">Result</div><div class="verdict ${pass ? "pass" : "fail"}">${pass ? "✓ PASS" : "✗ FAIL"}</div></div>
+    </div>
+    <div class="scale"><div class="fill" style="width:${(a.scaled - 100) / 8}%"></div>
+      <div class="mk" style="left:${(PASS - 100) / 8}%"><b>750</b></div><span class="ends" style="left:0">100</span><span class="ends" style="right:0">900</span></div>
+    ${a.endReason === "terminated" ? `<div class="callout warn">⛔ <b>Exam ended by the proctor</b> after ${MAX_STRIKES} integrity violations. Unanswered questions were scored as incorrect.</div>` : a.endReason === "time" ? `<div class="callout tip">⏱ <b>Time expired.</b> Unanswered questions were scored as incorrect.</div>` : ""}
+    <p class="hint">Scored like CompTIA's 100–900 scale: multiple choice = 1 point (a "choose two" needs both right), PBQs = ${PBQ_PTS} points with partial credit. CompTIA doesn't publish its exact scaling, so treat this as an estimate. Here, 750 ≈ ${Math.round((PASS - 100) / 8)}% of points.</p>
+  </div>
+
+  <div class="grid g2" style="margin-top:14px">
+    <div class="card"><h2>Exam objectives you missed questions on</h2>
+      ${missedObj.length ? `<table class="plain">${missedObj.map(([o, v]) => `<tr><td><b>${o}</b> ${esc(OBJECTIVES[o] || "")}</td><td class="num">${Math.round(v.r / v.n * 100)}%</td></tr>`).join("")}</table>` : `<p class="ok">None. Perfect score.</p>`}
+      <p class="hint">This is the same format CompTIA uses on its real score reports.</p></div>
+    <div class="card"><h2>Breakdown</h2>
+      <table class="plain"><tr><td>Multiple choice</td><td class="num">${mcqRight}/${mcq.length}</td></tr>
+      <tr><td>Performance-based</td><td class="num">${pbqPts.toFixed(1)}/${pbq.length * PBQ_PTS} pts</td></tr>
+      <tr><td>Unanswered</td><td class="num">${a.items.filter(i => !answered(i)).length}</td></tr>
+      <tr><td>Proctor violations</td><td class="num">${strikes}/${MAX_STRIKES}</td></tr></table></div>
+  </div>
+
+  <div class="card" style="margin-top:14px"><h2>By topic (weakest first)</h2>
+    <table class="plain"><tr><th>Topic</th><th>Notes</th><th class="num">Score</th></tr>${Object.entries(tp).sort((x, y) => x[1].r / x[1].n - y[1].r / y[1].n).map(([t, v]) => { const s = TOPIC_SECTION[t], p = v.r / v.n; return `<tr><td>Day ${v.d} · ${esc(t)}</td><td>${s ? `<a href="#/notes/${s.id}">Read ›</a>` : ""}</td><td class="num">${(+v.r.toFixed(1))}/${v.n}<span class="meter"><div style="width:${p * 100}%"></div></span></td></tr>`; }).join("")}</table></div>
+
+  ${a.log.length ? `<div class="card" style="margin-top:14px"><h2>Proctor log</h2><table class="plain">${a.log.map(l => `<tr><td style="white-space:nowrap" class="faint">${fmtTime((l.at - a.start) / 1000)}</td><td>${l.strike ? '<span class="tag bad">Violation</span>' : '<span class="tag">Flag</span>'}</td><td>${esc(l.msg)}</td></tr>`).join("")}</table></div>` : ""}
+
+  <div class="card" style="margin-top:14px"><div class="between"><h2 style="margin:0">Review every question</h2>
+    <div class="row noprint" id="rvF"><button class="chip" data-f="all" aria-pressed="true">All (${a.items.length})</button><button class="chip" data-f="wrong" aria-pressed="false">Missed (${a.items.filter(i => grade(i).frac < 1).length})</button><button class="chip" data-f="right" aria-pressed="false">Correct</button><button class="chip" data-f="pbq" aria-pressed="false">PBQs</button></div></div>
+    <div id="rvList">${a.items.map((it, i) => reviewHTML(it, i + 1)).join("")}</div>
+    ${a.items.some(i => grade(i).frac < 1) ? `<div class="row noprint" style="margin-top:16px"><button class="btn" id="rvRetry">Practice the ones I missed</button></div>` : ""}
+  </div>`;
+  $$("#rvF .chip").forEach(b => b.onclick = () => {
+    $$("#rvF .chip").forEach(x => x.setAttribute("aria-pressed", x === b));
+    $$("#rvList .rv").forEach(el => el.hidden = !(b.dataset.f === "all" || (b.dataset.f === "pbq" ? el.dataset.k === "pbq" : el.dataset.st === b.dataset.f)));
+  });
+  const rr = $("#rvRetry");
+  if (rr) rr.onclick = () => startPractice(a.items.filter(i => grade(i).frac < 1).map(i => [i.k === "mcq" ? i.q : i.p, i.k === "pbq"]), "All", false, "Missed on exam " + fmtDate(a.date));
+});
+
+// ═════════════════════════ settings ═════════════════════════
+// Toggles use Safari's native <input type="checkbox" switch>: on Apple devices they render as
+// real iOS-style switches (with haptic feedback on iPhone); other browsers show a checkbox.
+const sw = (key, label, help) => `<label class="setrow"><div><div>${label}</div>${help ? `<div class="hint">${help}</div>` : ""}</div><input type="checkbox" switch data-set="${key}"${settings[key] ? " checked" : ""}></label>`;
+const seg = (key, opts) => `<div class="seg" data-seg="${key}">${opts.map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${settings[key] === v}">${l}</button>`).join("")}</div>`;
+route(/^\/settings$/, () => {
+  const u = Cloud.user, name = (u.user_metadata && u.user_metadata.name) || "";
+  const p3 = matchMedia("(color-gamut: p3)").matches;
+  const device = IS_IPAD ? "iPad" : IS_IOS ? "iPhone" : IS_MAC ? "Mac" : "this device";
+  view.innerHTML = `<h1>Settings</h1><p class="muted">Saved to your account, so they follow you to every device.</p>
+  <div class="grid g2">
+    <div class="card"><h2>Account</h2>
+      <div class="setrow"><div><div>${esc(name || "Signed in")}</div><div class="hint">${esc(u.email)}</div></div><button class="btn ghost" id="signOut">Sign out</button></div>
+      <div class="setrow"><div><div>Password</div><div class="hint">We'll email you a link to change it.</div></div><button class="btn ghost" id="pwReset">Change password</button></div>
+      <p class="hint" id="acctMsg"></p></div>
+    <div class="card"><h2>Appearance</h2>
+      <div class="setrow"><div>Theme</div>${seg("theme", [["auto", "Auto"], ["dark", "Dark"], ["light", "Light"]])}</div>
+      <div class="setrow"><div>Text size</div>${seg("textSize", [["sm", "<small>A</small>"], ["md", "A"], ["lg", "<b style=\"font-size:1.2em\">A</b>"]])}</div>
+      <p class="hint">Auto follows your device's light/dark setting.</p></div>
+  </div>
+  ${IS_APPLE ? `<div class="card apple-card" style="margin-top:14px"><div class="between"><h2 style="margin:0"> Only on Apple devices</h2><span class="tag">Detected: ${device}</span></div>
+    <p class="hint">These use fonts, display tech, and Safari features that Windows and Android devices don't have.</p>
+    <div class="setrow"><div><div>App font</div><div class="hint">Apple's system typefaces: SF Pro, SF Pro Rounded, New York, SF Mono</div></div>
+      ${seg("font", [["system", "SF Pro"], ["rounded", "Rounded"], ["serif", "New York"], ["mono", "SF Mono"]])}</div>
+    <div class="fontprev" data-font-preview>The quick brown fox: AES-256, SHA-2, and PKI.</div>
+    ${p3 ? sw("p3", "Vivid colors (Display P3)", "Uses the wider P3 color range of your Retina display for richer reds and greens.") : ""}
+    ${IS_IOS ? sw("dynType", "Match my text size setting", `Follows the Text Size you set in ${device} Settings → Display &amp; Brightness (Dynamic Type).`) : ""}
+    ${IS_IPAD ? sw("pencilOnly", "Apple Pencil only in the exam scratchpad", "After you touch the scratchpad with Apple Pencil, fingers and your palm are ignored. Pencil strokes get thicker the harder you press.") : ""}
+    ${IS_IOS && !isStandalone() ? `<div class="setrow"><div><div>Install as an app</div><div class="hint">Tap <b>Share ⬆︎</b> → <b>Add to Home Screen</b>. It opens full screen with its own icon, no Safari bars. ${IS_IPAD ? "" : "On iPhone, that's also how you take the proctored exam."}</div></div></div>` : ""}
+    ${IS_MAC && IS_SAFARI && !isStandalone() ? `<div class="setrow"><div><div>Add to Dock</div><div class="hint">In Safari, choose <b>File → Add to Dock…</b> (macOS Sonoma or later). Lectern then opens as its own Mac app window.</div></div></div>` : ""}
+    ${isStandalone() ? `<div class="setrow"><div><div>✓ Running as an installed app</div><div class="hint">Full screen, with its own icon.</div></div></div>` : ""}
+  </div>` : ""}
+  <div class="card" style="margin-top:14px"><h2>Study data</h2>
+    <div class="setrow"><div><div>Reset section progress</div><div class="hint">Re-locks every section so you have to pass the quizzes again. Exam score reports are kept.</div></div><button class="btn ghost" id="resetProg">Reset</button></div></div>`;
+  $$("[data-set]").forEach(i => i.onchange = () => setSetting(i.dataset.set, i.checked));
+  $$("[data-seg]").forEach(g => $$("button", g).forEach(b => b.onclick = () => {
+    setSetting(g.dataset.seg, b.dataset.v); $$("button", g).forEach(x => x.setAttribute("aria-pressed", x === b));
+  }));
+  $("#signOut").onclick = () => Cloud.signOut();
+  $("#pwReset").onclick = async () => { const { error } = await Cloud.resetPassword(u.email); $("#acctMsg").textContent = error ? error.message : "Check your email for the link."; };
+  $("#resetProg").onclick = function () {
+    if (!this.dataset.armed) { this.dataset.armed = 1; this.textContent = "Click again to confirm"; return; }
+    passed.clear(); savePassed(); quizBest = {}; save(K.best, quizBest); this.textContent = "Done"; delete this.dataset.armed;
+  };
+});
+
+// ═════════════════════════ exam: setup + system check ═════════════════════════
+let checkMedia = null, audio = null, meterRAF = 0;
+
+route(/^\/exam$/, () => {
+  let len = 85;
+  view.innerHTML = `<h1>Practice exam</h1><p class="muted">Set up like the real CompTIA exam: timed, proctored by camera and microphone, locked to full screen, and no going back.</p>
+  <div class="card"><h2>Choose your exam</h2><div class="grid g3" id="lenPick">${Object.entries(EXAMS).map(([n, c]) => `
+    <button class="card module" data-n="${n}" style="text-align:left;cursor:pointer;font:inherit;color:inherit">
+      <div class="day">${n === "85" ? "Closest to the real exam" : n === "50" ? "Half length" : "Full stress test"}</div>
+      <h2 style="margin:4px 0">${n} questions</h2><div class="muted">${c.min} minutes · ${c.pbq} PBQs + ${n - c.pbq} multiple choice</div></button>`).join("")}</div>
+    <p class="hint">The real SY0-701 has up to 90 questions in 90 minutes, with PBQs first. Questions come from Days 1–${Math.max(...Object.keys(DAYS))} plus SY0-701 objective items for those sections, spread across every topic. You'll see questions you haven't seen recently first.</p></div>
+  <div class="card" style="margin-top:14px"><h2>Exam rules</h2><ul class="rules">
+    <li>⏱ The timer starts when the exam starts and <b>doesn't pause</b>, not even if you reload. When time runs out, the exam is submitted.</li>
+    <li>➡️ <b>You can't go back.</b> An answer is final once you press Next. There's no cancel button.</li>
+    <li>🎥 Your <b>camera and microphone</b> must stay on the whole time. Nothing is recorded or uploaded; everything stays in this browser.</li>
+    <li>🔒 The exam runs in <b>full screen</b>. Leaving full screen, switching tabs or apps, pressing Back, reloading, or covering the camera counts as a <b>violation</b>.</li>
+    <li>⛔ After <b>${MAX_STRIKES} violations</b> the proctor ends your exam and scores what you've done.</li>
+    <li>🚫 Copy, paste, right-click, printing, and dev tools are blocked. Noise from the mic is flagged in the proctor log.</li>
+    <li>🧾 You get a CompTIA-style score report (100–900, pass at 750) with a full review and links back to your notes.</li></ul></div>
+  <div class="row" style="margin-top:16px"><button class="btn" id="toCheck">Continue to system check ›</button></div>`;
+  const pick = n => { len = +n; $$("#lenPick .module").forEach(b => b.style.borderColor = b.dataset.n == n ? "var(--red)" : ""); };
+  $$("#lenPick .module").forEach(b => b.onclick = () => pick(b.dataset.n)); pick(85);
+  $("#toCheck").onclick = () => { sessionStorage.setItem("secplus-len", len); location.hash = "#/exam/check"; };
+});
+
+route(/^\/exam\/check$/, () => {
+  const len = +sessionStorage.getItem("secplus-len") || 85, cfg = EXAMS[len] || EXAMS[85];
+  view.innerHTML = `<h1>System check</h1><p class="muted">${len}-question exam · ${cfg.min} minutes. Every check must pass before you can start.</p>
+  <div class="syscheck">
+    <div><div class="cam"><video id="ckVid" autoplay muted playsinline></video><div class="ph" id="ckPh">Camera preview shows here</div></div>
+      <div class="hint" style="margin-top:10px">Microphone level. Say something to test it.</div><div class="lvl"><div id="ckLvl"></div></div>
+      <button class="btn" id="ckMedia" style="margin-top:14px;width:100%">Turn on camera &amp; microphone</button></div>
+    <div class="card"><ul class="cl" id="ckList"></ul>
+      <label class="check" style="margin-top:14px"><input type="checkbox" id="ckAlone"> I'm alone in the room, my desk is clear, and I have no notes, phone, or second device.</label>
+      <label class="check" style="margin-top:8px"><input type="checkbox" id="ckRules"> I understand the rules: no going back, no cancelling, and ${MAX_STRIKES} violations end the exam.</label>
+      <div class="row" style="margin-top:16px"><a class="btn ghost" href="#/exam">‹ Back</a><button class="btn" id="ckStart" disabled>Start exam (enters full screen)</button></div>
+      <p class="hint" id="ckWhy"></p></div>
+  </div>`;
+  const st = { cam: null, mic: null, fs: canLock(), mon: !(window.screen && window.screen.isExtended), secure: window.isSecureContext };
+  const drawList = () => {
+    const row = (ok, label, help) => `<li><span class="st ${ok ? "ok" : ok === false ? "no" : "faint"}">${ok ? "✓" : ok === false ? "✗" : "…"}</span><div>${label}${help && ok !== true ? `<div class="hint">${help}</div>` : ""}</div></li>`;
+    $("#ckList").innerHTML =
+      row(st.secure, "Secure connection", "The camera needs HTTPS or localhost. Host the site on HTTPS (for example GitHub Pages or Netlify).") +
+      row(st.cam, "Camera", st.cam === false ? "Camera access was blocked or no camera was found. Allow it in the browser's address bar, then try again." : "Click \"Turn on camera & microphone.\"") +
+      row(st.mic, "Microphone", st.mic === false ? "Microphone access was blocked or no mic was found." : "") +
+      row(st.fs, isStandalone() ? "Locked app mode (Home Screen app)" : "Full-screen lock supported", IS_IOS ? "iPhone Safari can't lock full screen. Add this site to your Home Screen (Share → Add to Home Screen) and take the exam from there." : "This browser can't lock full screen. Use Safari, Chrome, Edge, or Firefox on a computer or iPad.") +
+      row(st.mon, "Single monitor", "A second display was detected. Disconnect extra monitors, like on the real exam, then reload.");
+    const ready = st.secure && st.cam && st.mic && st.fs && st.mon && $("#ckAlone").checked && $("#ckRules").checked;
+    $("#ckStart").disabled = !ready;
+    $("#ckWhy").textContent = ready ? "Ready. The timer starts the moment you click Start." : "";
+  };
+  $("#ckAlone").onchange = $("#ckRules").onchange = drawList;
+  $("#ckMedia").onclick = async () => {
+    try {
+      stopCheckMedia();
+      checkMedia = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 }, audio: true });
+      st.cam = checkMedia.getVideoTracks().length > 0; st.mic = checkMedia.getAudioTracks().length > 0;
+      $("#ckVid").srcObject = checkMedia; $("#ckPh").hidden = true;
+      startMeter(checkMedia, lv => { const el = $("#ckLvl"); if (el) el.style.width = Math.min(100, lv * 400) + "%"; });
+      $("#ckMedia").textContent = "✓ Camera & microphone on";
+    } catch (err) {
+      // try separately so we know which one failed
+      st.cam = await navigator.mediaDevices.getUserMedia({ video: true }).then(s => (s.getTracks().forEach(t => t.stop()), true)).catch(() => false);
+      st.mic = await navigator.mediaDevices.getUserMedia({ audio: true }).then(s => (s.getTracks().forEach(t => t.stop()), true)).catch(() => false);
+    }
+    drawList();
+  };
+  $("#ckStart").onclick = () => { const m = checkMedia; checkMedia = null; startExam(len, m); };
+  drawList();
+});
+
+function startMeter(stream, cb) {
+  try {
+    if (audio) audio.ctx.close().catch(() => {});
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const an = ctx.createAnalyser(); an.fftSize = 512;
+    ctx.createMediaStreamSource(stream).connect(an);
+    const buf = new Float32Array(an.fftSize);
+    audio = { ctx, an };
+    cancelAnimationFrame(meterRAF);
+    const tick = () => {
+      an.getFloatTimeDomainData(buf);
+      let s = 0; for (const v of buf) s += v * v;
+      cb(Math.sqrt(s / buf.length));
+      meterRAF = requestAnimationFrame(tick);
+    };
+    ctx.resume(); tick();
+  } catch { /* meter is optional */ }
+}
+function stopCheckMedia() {
+  if (checkMedia) { checkMedia.getTracks().forEach(t => t.stop()); checkMedia = null; }
+  if (!activeExam()) { cancelAnimationFrame(meterRAF); if (audio) { audio.ctx.close().catch(() => {}); audio = null; } }
+}
+
+// ═════════════════════════ exam: build ═════════════════════════
+function buildExam(len) {
+  const cfg = EXAMS[len];
+  // PBQs: round-robin across days
+  const byDay = {}; shuffle(PBQS).forEach(p => (byDay[p.d] ||= []).push(p));
+  const pbqs = []; const dayKeys = shuffle(Object.keys(byDay));
+  for (let r = 0; pbqs.length < cfg.pbq && r < 20; r++) for (const d of dayKeys) if (pbqs.length < cfg.pbq && byDay[d][r]) pbqs.push(byDay[d][r]);
+  // MCQs: round-robin across topics, least-seen first, so every topic is covered
+  const need = len - pbqs.length;
+  const seen = q => (stats[qid(q)] || {}).seen || 0;
+  const byTopic = {};
+  shuffle(QUESTIONS).sort((a, b) => seen(a) - seen(b)).forEach(q => (byTopic[q.t] ||= []).push(q));
+  const topics = shuffle(Object.keys(byTopic)); const mcqs = [];
+  for (let r = 0; mcqs.length < need; r++) {
+    let added = 0;
+    for (const t of topics) if (mcqs.length < need && byTopic[t][r]) { mcqs.push(byTopic[t][r]); added++; }
+    if (!added) break;
+  }
+  return [...pbqs.map(p => newItem(p, true)), ...shuffle(mcqs).map(q => newItem(q, false))];
+}
+
+// ═════════════════════════ exam: run (proctored) ═════════════════════════
+let EX = null;          // active exam state (persisted)
+let media = null;       // camera + mic stream
+let timerInt = 0, camInt = 0;
+let lastViolation = 0, graceUntil = 0, dark = 0, loud = 0, lastNoise = 0, lockKind = null;
+
+function activeExam() { if (!EX) EX = load(K.active, null); return EX; }
+const persist = () => { if (EX) save(K.active, EX); };
+
+function startExam(len, stream) {
+  const now = Date.now(), cfg = EXAMS[len];
+  EX = { id: now.toString(36), len, minutes: cfg.min, start: now, endsAt: now + cfg.min * 60000, i: 0, items: buildExam(len), log: [], strikes: 0 };
+  persist();
+  media = stream;
+  enterFullscreen();
+  history.pushState(null, "", "#/exam/live");
+  openExamShell();
+}
+
+function openExamShell() {
+  $("#app").hidden = true; $("#exam").hidden = false;
+  attachMedia();
+  drawExamQ();
+  clearInterval(timerInt); timerInt = setInterval(tickTimer, 500); tickTimer();
+  clearInterval(camInt); camInt = setInterval(checkCamera, 1000);
+  graceUntil = Date.now() + 2500;
+}
+
+function attachMedia() {
+  const ok = media && media.getVideoTracks().some(t => t.readyState === "live");
+  $("#pip").srcObject = ok ? media : null;
+  $("#camDot").className = "dot " + (ok ? "on" : "off");
+  if (!media) return;
+  media.getTracks().forEach(t => t.onended = () => { violation("camera", (t.kind === "video" ? "Camera" : "Microphone") + " was disconnected or turned off"); showLock("media"); });
+  startMeter(media, lv => {
+    const el = $("#micLvl"); if (el) el.style.width = Math.min(100, lv * 400) + "%";
+    // sustained loud audio ≈ talking → flag (not a strike: typing and coughs happen)
+    if (lv > 0.08) loud++; else loud = Math.max(0, loud - 2);
+    if (loud > 90 && Date.now() - lastNoise > 20000) { lastNoise = Date.now(); loud = 0; flag("Sustained talking or noise picked up by the microphone"); }
+  });
+}
+
+// Camera covered / very dark for ~8s → violation
+const camCanvas = document.createElement("canvas"); camCanvas.width = 32; camCanvas.height = 24;
+function checkCamera() {
+  const v = $("#pip"); if (!EX || !v.videoWidth || lockKind) return;
+  const c = camCanvas.getContext("2d", { willReadFrequently: true });
+  c.drawImage(v, 0, 0, 32, 24);
+  const d = c.getImageData(0, 0, 32, 24).data; let sum = 0;
+  for (let i = 0; i < d.length; i += 4) sum += d[i] * .3 + d[i + 1] * .59 + d[i + 2] * .11;
+  const lum = sum / (d.length / 4);
+  if (lum < 14) { if (++dark === 8) violation("camera-dark", "Camera view was blocked or too dark to see the test taker"); }
+  else dark = 0;
+}
+
+function tickTimer() {
+  if (!EX) return;
+  const left = (EX.endsAt - Date.now()) / 1000;
+  const t = $("#xTimer"); t.textContent = fmtTime(left); t.classList.toggle("low", left < 300);
+  if (left <= 0) finishExam("time");
+}
+
+// ── Scratchpad (the real exam gives you a whiteboard). Apple Pencil: pressure-sensitive,
+// and with "Pencil only" on, fingers and palms are ignored (palm rejection). ──
+function setupScratchpad() {
+  const pad = $("#scratch"), cv = $("#scratchCv"), btn = $("#xScratch");
+  if (!pad || pad.dataset.ready) return; pad.dataset.ready = 1;
+  const ctx = cv.getContext("2d");
+  const size = () => { const r = cv.getBoundingClientRect(), d = devicePixelRatio || 1; const img = cv.width ? ctx.getImageData(0, 0, cv.width, cv.height) : null; cv.width = r.width * d; cv.height = r.height * d; ctx.scale(d, d); if (img) ctx.putImageData(img, 0, 0); };
+  let drawing = false, last = null, sawPen = false;
+  btn.onclick = () => { pad.hidden = !pad.hidden; if (!pad.hidden) size(); btn.classList.toggle("on", !pad.hidden); };
+  $("#scratchClear").onclick = () => ctx.clearRect(0, 0, cv.width, cv.height);
+  $("#scratchClose").onclick = () => { pad.hidden = true; btn.classList.remove("on"); };
+  cv.onpointerdown = e => {
+    if (e.pointerType === "pen") sawPen = true;
+    if (IS_IPAD && settings.pencilOnly && sawPen && e.pointerType !== "pen") return; // palm rejection
+    drawing = true; last = { x: e.offsetX, y: e.offsetY }; cv.setPointerCapture(e.pointerId);
+  };
+  cv.onpointermove = e => {
+    if (!drawing) return;
+    const p = e.pointerType === "pen" && e.pressure ? e.pressure : 0.5;
+    ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue("--ink"); ctx.lineCap = "round"; ctx.lineWidth = 1 + p * 4;
+    ctx.beginPath(); ctx.moveTo(last.x, last.y); ctx.lineTo(e.offsetX, e.offsetY); ctx.stroke(); last = { x: e.offsetX, y: e.offsetY };
+  };
+  cv.onpointerup = cv.onpointercancel = () => { drawing = false; };
+}
+
+function drawExamQ() {
+  setupScratchpad();
+  const it = EX.items[EX.i], N = EX.items.length;
+  $("#xCount").textContent = `Question ${EX.i + 1} of ${N}`;
+  $("#xProg").style.width = EX.i / N * 100 + "%";
+  $("#strikeTxt").textContent = `Violations ${EX.strikes}/${MAX_STRIKES}`;
+  $("#strikeTxt").classList.toggle("hot", EX.strikes > 0);
+  const body = $("#xBody"); body.scrollTop = 0;
+  const btn = $("#xNext");
+  const last = EX.i === N - 1;
+  const reset = () => { btn.dataset.arm = ""; btn.className = "btn"; btn.textContent = last ? "Finish exam" : "Next ›"; };
+  reset();
+  renderInteractive(it, body, () => { persist(); reset(); });
+  btn.onclick = () => {
+    const ok = answered(it);
+    if (!btn.dataset.arm && (!ok || last)) {
+      btn.dataset.arm = "1"; btn.className = "btn warn";
+      btn.textContent = !ok ? (last ? "Unanswered. Click again to submit the exam" : "Leave unanswered? Click again") : "Submit exam? This can't be undone";
+      return;
+    }
+    if (last) return finishExam("submitted");
+    EX.i++; persist(); drawExamQ();
+  };
+}
+
+// ── integrity: violations & flags ──
+function violation(type, msg) {
+  if (!EX || EX.ending) return;
+  const now = Date.now();
+  if (now < graceUntil || now - lastViolation < 3000) return;
+  lastViolation = now;
+  EX.strikes++; EX.log.push({ at: now, type, msg, strike: true }); persist();
+  $("#strikeTxt").textContent = `Violations ${EX.strikes}/${MAX_STRIKES}`; $("#strikeTxt").classList.add("hot");
+  if (EX.strikes >= MAX_STRIKES) return finishExam("terminated");
+  showLock("warn", msg);
+}
+function flag(msg) { if (!EX || EX.ending) return; EX.log.push({ at: Date.now(), type: "flag", msg, strike: false }); persist(); }
+
+function showLock(kind, msg) {
+  lockKind = kind;
+  const box = $("#lockBox"); $("#lock").hidden = false;
+  const fsNeeded = !fsEl() && !isStandalone();
+  if (kind === "warn") {
+    box.innerHTML = `<h2>⚠️ Violation ${EX.strikes} of ${MAX_STRIKES}</h2><p>${esc(msg)}.</p>
+      <p class="muted">${MAX_STRIKES - EX.strikes === 1 ? "<b>One more violation and the proctor will end your exam.</b>" : `${MAX_STRIKES - EX.strikes} more violations will end your exam.`} The timer is still running.</p>
+      <button class="btn" id="lockGo">${fsNeeded ? "Return to full screen and continue" : "I understand, continue"}</button>`;
+  } else if (kind === "media") {
+    box.innerHTML = `<h2>🎥 Camera or microphone lost</h2><p>Your exam can't continue until the camera and microphone are back on. The timer is still running.</p><button class="btn" id="lockGo">Reconnect camera &amp; microphone</button><p class="hint" id="lockErr"></p>`;
+  } else if (kind === "resume") {
+    box.innerHTML = `<h2>🔒 Exam in progress</h2><p>The page was reloaded or closed during your exam. This has been logged as a violation, and the timer kept running (<b>${fmtTime((EX.endsAt - Date.now()) / 1000)}</b> left).</p>
+      <p class="muted">You're on question ${EX.i + 1} of ${EX.items.length}. Your answers so far are saved.</p><button class="btn" id="lockGo">Resume exam (camera + full screen)</button><p class="hint" id="lockErr"></p>`;
+  } else if (kind === "fs") {
+    box.innerHTML = `<h2>🔒 Full screen required</h2><p>The exam has to stay in full screen.</p><button class="btn" id="lockGo">Return to full screen</button>`;
+  }
+  $("#lockGo").onclick = async () => {
+    if (kind === "media" || kind === "resume") {
+      try {
+        if (media) media.getTracks().forEach(t => t.stop());
+        media = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 }, audio: true });
+        attachMedia();
+      } catch { $("#lockErr").textContent = "Couldn't turn on the camera or microphone. Allow access in the address bar and try again."; return; }
+    }
+    enterFullscreen();
+    hideLock();
+  };
+}
+function hideLock() { lockKind = null; $("#lock").hidden = true; graceUntil = Date.now() + 1500; }
+
+// Safari (Mac/iPad) uses webkit-prefixed full screen on older versions. A Home Screen app
+// (standalone) has no browser chrome, so it already counts as locked.
+const fsEl = () => document.fullscreenElement || document.webkitFullscreenElement;
+const canLock = () => isStandalone() || !!(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen);
+function enterFullscreen() {
+  if (isStandalone() || fsEl()) return;
+  const el = document.documentElement;
+  const req = el.requestFullscreen ? el.requestFullscreen({ navigationUI: "hide" }) : el.webkitRequestFullscreen ? el.webkitRequestFullscreen() : null;
+  Promise.resolve(req).then(() => {
+    try { navigator.keyboard && navigator.keyboard.lock && navigator.keyboard.lock(["Escape", "Tab", "MetaLeft", "MetaRight", "AltLeft"]); } catch {}
+  }).catch(() => {});
+}
+function exitFullscreen() {
+  if (!fsEl()) return;
+  try { (document.exitFullscreen ? document.exitFullscreen() : document.webkitExitFullscreen()).catch?.(() => {}); } catch {}
+}
+["fullscreenchange", "webkitfullscreenchange"].forEach(ev => document.addEventListener(ev, () => {
+  if (!EX || EX.ending || $("#exam").hidden || isStandalone()) return;
+  if (!fsEl()) { violation("fullscreen", "You left full screen"); if (!lockKind) showLock("fs"); }
+}));
+document.addEventListener("visibilitychange", () => { if (EX && !$("#exam").hidden && document.hidden) violation("tab", "You switched to another tab or window"); });
+window.addEventListener("blur", () => { if (EX && !$("#exam").hidden && !lockKind) setTimeout(() => { if (!document.hasFocus()) violation("focus", "The exam window lost focus (another app or window was opened)"); }, 400); });
+window.addEventListener("beforeunload", e => { if (EX && !EX.ending) { e.preventDefault(); e.returnValue = ""; } });
+["copy", "cut", "paste", "contextmenu", "selectstart", "dragstart"].forEach(ev => document.addEventListener(ev, e => {
+  if (EX && !$("#exam").hidden && !(ev === "dragstart" && e.target.closest && e.target.closest(".order"))) e.preventDefault();
+}));
+document.addEventListener("keydown", e => {
+  if (!EX || $("#exam").hidden) return;
+  const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
+  const blocked = (mod && "cvxapsufrnwtgjo".includes(k) && k.length === 1) || ["f1", "f3", "f5", "f6", "f7", "f11", "f12"].includes(k) ||
+    (mod && e.shiftKey && ["i", "j", "c", "k"].includes(k)) || (e.altKey && ["arrowleft", "arrowright", "home"].includes(k)) ||
+    (k === "backspace" && !/input|textarea/i.test(e.target.tagName));
+  if (blocked) { e.preventDefault(); e.stopPropagation(); if (mod && "cv".includes(k)) flag(`Tried to ${k === "c" ? "copy" : "paste"} (blocked)`); }
+}, true);
+document.addEventListener("keyup", e => { if (EX && !$("#exam").hidden && e.key === "PrintScreen") { navigator.clipboard && navigator.clipboard.writeText("").catch(() => {}); violation("screenshot", "A screenshot key was pressed"); } });
+
+function enforceExamRoute() {
+  // Any navigation during the exam is pushed back to the exam.
+  if (location.hash !== "#/exam/live") {
+    if (!$("#exam").hidden) violation("nav", "You tried to leave the exam with the Back button or the address bar");
+    history.pushState(null, "", "#/exam/live");
+  }
+  if ($("#exam").hidden) { // fresh page load during an exam
+    if (Date.now() >= EX.endsAt) { EX.log.push({ at: Date.now(), type: "reload", msg: "Page was closed; time ran out before returning", strike: false }); return finishExam("time"); }
+    graceUntil = 0; lastViolation = 0;
+    openExamShell();
+    EX.strikes++; EX.log.push({ at: Date.now(), type: "reload", msg: "The page was reloaded or closed during the exam", strike: true }); persist();
+    if (EX.strikes >= MAX_STRIKES) return finishExam("terminated");
+    showLock("resume");
+  }
+}
+
+// ── finish & score ──
+function finishExam(reason) {
+  if (!EX || EX.ending) return;
+  EX.ending = true;
+  clearInterval(timerInt); clearInterval(camInt); cancelAnimationFrame(meterRAF);
+  if (audio) { audio.ctx.close().catch(() => {}); audio = null; }
+  if (media) { media.getTracks().forEach(t => { t.onended = null; t.stop(); }); media = null; }
+  try { navigator.keyboard && navigator.keyboard.unlock && navigator.keyboard.unlock(); } catch {}
+  exitFullscreen();
+
+  let pts = 0, max = 0;
+  EX.items.forEach(it => {
+    const g = grade(it); pts += g.pts; max += g.max;
+    if (it.k === "mcq") { const s = stats[qid(it.q)] ||= { seen: 0, miss: 0 }; s.seen++; if (g.frac < 1) s.miss++; }
+  });
+  save(K.stats, stats);
+  const end = Math.min(Date.now(), EX.endsAt);
+  const attempt = {
+    id: EX.id, date: EX.start, start: EX.start, len: EX.len, minutes: EX.minutes, usedSec: (end - EX.start) / 1000,
+    endReason: reason, scaled: Math.round(100 + 800 * pts / max), pts, max, items: EX.items, log: EX.log,
+  };
+  let list = [attempt, ...attempts()].slice(0, 25);
+  while (!save(K.attempts, list) && list.length > 1) list = list.slice(0, -1);
+  save(K.active, null);
+  Cloud.addAttempt(attempt); Cloud.flush();
+  EX = null; lockKind = null;
+  $("#lock").hidden = true; $("#exam").hidden = true; $("#app").hidden = false;
+  location.hash = "#/results/" + attempt.id;
+  router();
+}
+
+// ═════════════════════════ go ═════════════════════════
+router();
+};
