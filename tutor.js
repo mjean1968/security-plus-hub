@@ -69,9 +69,32 @@ function notesText(s) {
 }
 const hash = s => { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36); };
 
+// Recorded classes: audio/index.json lists the sections that have a pre-recorded class (natural
+// AI voice, same on every browser). Other sections fall back to a live class + the device voice.
+let recIndex = null;
+const recorded = () => recIndex ||= Promise.resolve().then(() => fetch("audio/index.json", { cache: "no-cache" })).then(r => r.ok ? r.json() : {}).catch(() => ({}));
+recorded();
+
+async function startRecorded(s, m) {
+  const token = Math.random();
+  const audio = new Audio("audio/" + encodeURIComponent(m.id) + ".mp3");
+  audio.preload = "auto"; audio.preservesPitch = true; audio.playbackRate = ctx.settings().rate || 1;
+  L = { id: s.id, title: s.title, paras: m.paras.map(x => x.text), times: m.paras.map(x => x.t), p: 0, playing: false, loading: false, token, open: false, audio };
+  audio.ontimeupdate = () => {
+    if (!L || L.token !== token) return;
+    let p = 0; while (p + 1 < L.times.length && audio.currentTime >= L.times[p + 1]) p++;
+    if (p !== L.p) { L.p = p; drawPlayer(); }
+  };
+  audio.onended = () => { if (L && L.token === token) { L.playing = false; L.done = true; drawPlayer(); } };
+  audio.onerror = () => { if (L && L.token === token) { L.error = "The recorded class couldn't load. Check your connection and try again."; L.playing = false; drawPlayer(); } };
+  play();
+}
+
 async function startLesson(s) {
-  if (!synth) { ctx.toast("This browser can't speak. Try Safari, Chrome, or Edge."); return; }
   stopLesson();
+  const idx = await recorded();
+  if (idx[s.id]) return startRecorded(s, idx[s.id]);
+  if (!synth) { ctx.toast("This browser can't speak. Try Safari, Chrome, or Edge."); return; }
   const text = notesText(s), key = s.id + ":" + hash(text);
   const token = Math.random();
   L = { id: s.id, title: s.title, paras: [], sents: [], p: 0, s: 0, playing: false, loading: true, token, open: false };
@@ -106,10 +129,24 @@ function speakNext() {
   u.onerror = e => { if (e.error !== "interrupted" && e.error !== "canceled" && L && L.token === token && L.utt === u) { L.s++; speakNext(); } };
   L.utt = u; synth.speak(u);
 }
-function play() { if (!L || L.loading) return; if (L.done) { L.p = 0; L.s = 0; L.done = false; } L.playing = true; synth.cancel(); drawPlayer(); speakNext(); }
-function pause() { if (!L) return; L.playing = false; L.utt = null; synth.cancel(); drawPlayer(); }
-function jump(p) { if (!L || L.loading) return; L.p = Math.max(0, Math.min(L.sents.length - 1, p)); L.s = 0; L.done = false; L.utt = null; synth.cancel(); if (L.playing) speakNext(); drawPlayer(); }
-function stopLesson() { if (synth) synth.cancel(); L = null; drawPlayer(); }
+function play() {
+  if (!L || L.loading) return;
+  if (L.audio) {
+    if (L.done) { L.audio.currentTime = 0; L.p = 0; L.done = false; }
+    L.error = ""; L.playing = true; drawPlayer();
+    L.audio.play().catch(() => { if (L) { L.playing = false; drawPlayer(); } });
+    return;
+  }
+  if (L.done) { L.p = 0; L.s = 0; L.done = false; } L.playing = true; synth.cancel(); drawPlayer(); speakNext();
+}
+function pause() { if (!L) return; L.playing = false; if (L.audio) { L.audio.pause(); drawPlayer(); return; } L.utt = null; synth.cancel(); drawPlayer(); }
+function jump(p) {
+  if (!L || L.loading) return;
+  L.p = Math.max(0, Math.min(L.paras.length - 1, p)); L.done = false;
+  if (L.audio) { L.audio.currentTime = L.times[L.p]; if (L.playing) L.audio.play().catch(() => {}); drawPlayer(); return; }
+  L.s = 0; L.utt = null; synth.cancel(); if (L.playing) speakNext(); drawPlayer();
+}
+function stopLesson() { if (L && L.audio) { L.audio.pause(); L.audio.removeAttribute("src"); L.audio.load(); } if (synth) synth.cancel(); L = null; drawPlayer(); }
 
 function drawPlayer() {
   let bar = $("#lessonBar");
@@ -122,7 +159,7 @@ function drawPlayer() {
     ${L.open && n ? `<div class="lbtrans" id="lbTrans">${L.paras.map((p, i) => `<p data-p="${i}" class="${i === L.p ? "on" : ""}">${esc(p)}</p>`).join("")}</div>` : ""}
     <div class="lbrow">
       <span class="lbic">${icon("headphones")}</span>
-      <div class="lbtitle"><b>Class: ${esc(L.title)}</b><span class="hint">${L.loading ? "Your instructor is preparing the class. This takes about 20 to 40 seconds the first time." : L.error ? esc(L.error) : L.done ? "Class finished. Press play to hear it again." : `Part ${L.p + 1} of ${n}${L.playing ? "" : " · paused"}`}${!L.loading && !L.error && pickVoice() && score(pickVoice()) < 90 ? ` · <a href="#/settings">Voice sounds robotic? Get a natural one</a>` : ""}</span>
+      <div class="lbtitle"><b>Class: ${esc(L.title)}</b><span class="hint">${L.loading ? "Your instructor is preparing the class. This takes about 20 to 40 seconds the first time." : L.error ? esc(L.error) : L.done ? "Class finished. Press play to hear it again." : `Part ${L.p + 1} of ${n}${L.playing ? "" : " · paused"}`}${!L.audio && !L.loading && !L.error && pickVoice() && score(pickVoice()) < 90 ? ` · <a href="#/settings">Voice sounds robotic? Get a natural one</a>` : ""}</span>
         ${n ? `<div class="prog lbprog"><div style="width:${(L.p + (L.done ? 1 : 0)) / n * 100}%"></div></div>` : ""}</div>
       <div class="lbbtns">
         ${L.loading ? `<span class="spin" aria-label="Loading"></span>` : L.error ? `<button class="btn ghost" id="lbRetry" type="button">Try again</button>` : `
@@ -141,7 +178,7 @@ function drawPlayer() {
   on("lbClose", stopLesson);
   on("lbText", () => { L.open = !L.open; drawPlayer(); });
   on("lbRetry", () => { const s = ctx.section(L.id); if (s) startLesson(s); });
-  const rs = $("#lbRate", bar); if (rs) rs.onchange = () => { ctx.setSetting("rate", +rs.value); if (L.playing) { L.utt = null; synth.cancel(); speakNext(); } };
+  const rs = $("#lbRate", bar); if (rs) rs.onchange = () => { ctx.setSetting("rate", +rs.value); if (L.audio) L.audio.playbackRate = +rs.value; else if (L.playing) { L.utt = null; synth.cancel(); speakNext(); } };
   const tr = $("#lbTrans", bar);
   if (tr) { tr.querySelectorAll("p").forEach(p => p.onclick = () => { if (!L.playing) L.playing = true; jump(+p.dataset.p); }); const cur = tr.querySelector("p.on"); if (cur) cur.scrollIntoView({ block: "nearest" }); }
   syncNoteButton();
@@ -235,7 +272,7 @@ async function send(text) {
 // ═════════════ hooks for the app ═════════════
 return {
   // Button for the notes page.
-  noteButton(s) { return ctx.settings().lessonAudio && synth ? `<button class="btn ghost lessonbtn" type="button" data-lesson="${s.id}">${icon("headphones")} Listen to the class</button>` : ""; },
+  noteButton(s) { return ctx.settings().lessonAudio ? `<button class="btn ghost lessonbtn" type="button" data-lesson="${s.id}">${icon("headphones")} Listen to the class</button>` : ""; },
   bindNotes() {
     document.querySelectorAll("[data-lesson]").forEach(b => b.onclick = () => {
       if (L && L.id === b.dataset.lesson) stopLesson(); else { const s = ctx.section(b.dataset.lesson); if (s) startLesson(s); }

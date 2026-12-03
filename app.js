@@ -892,8 +892,8 @@ route(/^\/settings$/, () => {
       <div class="setrow"><div><div>Sign out</div><div class="hint">Also clears your saved data from this device. It stays in your account.</div></div><button class="btn ghost" id="signOut">${icon("logout")} Sign out</button></div>
       <p class="hint" id="acctMsg"></p></div>
     <div class="card"><h2 class="ih">${icon("headphones")} Audio class &amp; AI tutor</h2>
-      ${sw("lessonAudio", "Audio class on notes pages", "Adds a <b>Listen to the class</b> button to each section. An AI instructor teaches the section out loud, like a class, instead of reading your notes back. Stop it any time.")}
-      <div class="setrow"><div><div>Voice</div><div class="hint">Voices come from your device. "Natural", "Enhanced", or "Premium" voices sound the most human.</div></div><div class="row">${tutor.settingsHTML()}<button class="btn ghost" id="voiceTest" type="button">Test</button></div></div>
+      ${sw("lessonAudio", "Audio class on notes pages", "Adds a <b>Listen to the class</b> button to each section. An instructor teaches the section out loud, like a class, instead of reading your notes back. Recorded classes use a natural AI voice that sounds the same on every browser. Stop it any time.")}
+      <div class="setrow"><div><div>Backup voice</div><div class="hint">Only used for sections that don't have a recorded class yet. These voices come from your device.</div></div><div class="row">${tutor.settingsHTML()}<button class="btn ghost" id="voiceTest" type="button">Test</button></div></div>
       <div class="setrow"><div>Speaking speed</div>${seg("rate", [[0.9, "0.9×"], [1, "1×"], [1.1, "1.1×"], [1.25, "1.25×"]])}</div>
       ${sw("aiChat", "AI tutor chat", "Shows the <b>Ask the tutor</b> button so you can ask any exam question. It's hidden during practice exams and section quizzes.")}</div>
     <div class="card"><h2 class="ih">${icon("layers")} Study data</h2>
