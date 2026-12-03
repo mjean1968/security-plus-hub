@@ -11,9 +11,26 @@ const fmtTime = s => { s = Math.max(0, Math.round(s)); const h = s / 3600 | 0, m
 const fmtDate = t => new Date(t).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 // Every key is stored per account (Cloud.ns = "u:<user id>:") and synced to Supabase.
 const load = (k, d) => { try { const v = JSON.parse(localStorage.getItem(Cloud.ns + k)); return v ?? d; } catch { return d; } };
-const save = (k, v) => { try { localStorage.setItem(Cloud.ns + k, JSON.stringify(v)); Cloud.touch(k); return true; } catch { return false; } };
+const save = (k, v) => { try { localStorage.setItem(Cloud.ns + k, JSON.stringify(v)); Cloud.touch(k); if (STUDY_KEYS.includes(k)) markActive(); return true; } catch { return false; } };
 
-const K = { stats: "secplus-testing-stats-v1", passed: "secplus-passed-v1", best: "secplus-quiz-best-v1", attempts: "secplus-attempts-v2", active: "secplus-active-exam-v2", settings: "secplus-settings-v1" };
+const K = { stats: "secplus-testing-stats-v1", passed: "secplus-passed-v1", best: "secplus-quiz-best-v1", attempts: "secplus-attempts-v2", active: "secplus-active-exam-v2", settings: "secplus-settings-v1", activity: "secplus-activity-v1" };
+// Days you studied (for streaks). Any quiz answer, section pass, or exam counts.
+const STUDY_KEYS = [K.stats, K.passed, K.best, K.attempts];
+const today = (d = new Date()) => d.toLocaleDateString("en-CA"); // YYYY-MM-DD, local time
+function markActive() {
+  const days = load(K.activity, []);
+  if (days[days.length - 1] === today()) return;
+  days.push(today());
+  try { localStorage.setItem(Cloud.ns + K.activity, JSON.stringify(days.slice(-400))); Cloud.touch(K.activity); } catch {}
+}
+function streaks() {
+  const set = new Set(load(K.activity, [])), d = new Date();
+  if (!set.has(today(d))) d.setDate(d.getDate() - 1);
+  let cur = 0; while (set.has(today(d))) { cur++; d.setDate(d.getDate() - 1); }
+  let best = 0, run = 0, prev = null;
+  [...set].sort().forEach(x => { const t = new Date(x + "T12:00:00"); run = prev && (t - prev) / 864e5 < 1.5 ? run + 1 : 1; best = Math.max(best, run); prev = t; });
+  return { cur, best: Math.max(best, cur), days: set.size };
+}
 const PASS = 750, MAX_STRIKES = 3, PBQ_PTS = 3;
 const EXAMS = { 50: { min: 60, pbq: 3 }, 85: { min: 90, pbq: 4 }, 100: { min: 90, pbq: 5 } };
 
@@ -46,22 +63,110 @@ const IS_MAC = /Macintosh/.test(UA) && !IS_IPAD;
 const IS_APPLE = IS_IOS || IS_MAC;
 const IS_SAFARI = /Safari\//.test(UA) && !/Chrome|Chromium|CriOS|FxiOS|Edg\//.test(UA);
 const isStandalone = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
-const DEFAULT_SETTINGS = { theme: "auto", textSize: "md", font: "system", p3: true, dynType: false, pencilOnly: true, haptics: true };
+const DEFAULT_SETTINGS = { theme: "lectern", textSize: "md", font: "system", p3: true, dynType: false, pencilOnly: true, haptics: true, avatar: "cat", avatarImg: "" };
 let settings = { ...DEFAULT_SETTINGS, ...load(K.settings, {}) };
+settings.theme = { auto: "lectern", dark: "lectern", light: "paper" }[settings.theme] || settings.theme;
+
+// Themes: each has its own surfaces and a three-color accent palette (used as gradients).
+// surf = bg panel card card2 line ink muted faint · acc = three accent colors · link = accent text color · on = text on accent
+const th = (id, name, light, surf, acc, link, on, vibe) => ({ id, name, light, surf: surf.split(" "), acc: acc.split(" "), link, on, vibe });
+const THEMES = [
+  { id: "lectern", name: "Lectern", auto: true, acc: ["#fb7185", "#ef2d3a", "#f97316"], vibe: "The original. Follows your device's light or dark mode." },
+  th("synthwave", "Synthwave", 0, "#0d0221 #150533 #1c0a3f #261252 #3b1f6e #f5e9ff #c4b0e0 #8f7ab3", "#ff2fb4 #9d4dff #22d3ee", "#ff7fd4", "#fff", "Neon pink, violet, and cyan."),
+  th("aurora", "Aurora", 0, "#04110f #071a17 #0b221e #102c27 #1b3d36 #e6fff8 #9fd3c4 #6b9c8f", "#10b981 #22d3ee #a78bfa", "#5eead4", "#032119", "Northern lights over a dark sea."),
+  th("sunset", "Sunset Strip", 0, "#140a0a #1d0f10 #241314 #2e191a #45262a #fff1ec #f0b9a8 #b07f74", "#f97316 #ec4899 #8b5cf6", "#fdba74", "#fff", "Orange to pink to purple."),
+  th("ocean", "Deep Ocean", 0, "#03111f #06192b #0a2236 #0f2c44 #1a3d5c #e6f4ff #9cc3e0 #6a8fae", "#0ea5e9 #6366f1 #14b8a6", "#7dd3fc", "#fff", "Blues and teals."),
+  th("matrix", "Matrix", 0, "#020a04 #041208 #06180b #0a2110 #12351b #d9ffe3 #86d69c #4f9461", "#22c55e #a3e635 #10b981", "#4ade80", "#021a08", "Green terminal glow."),
+  th("nebula", "Nebula", 0, "#0a0618 #110b24 #17102f #1f163d #2f2457 #f0ebff #b9acdf #8577ad", "#6366f1 #d946ef #38bdf8", "#c4b5fd", "#fff", "Indigo, magenta, and starlight blue."),
+  th("ember", "Ember", 0, "#120804 #1a0d06 #22110a #2c170e #452616 #fff4e6 #f2c49b #b38660", "#ef4444 #f59e0b #fde047", "#fdba74", "#1a0800", "Fire red, amber, and gold."),
+  th("midnight", "Midnight Gold", 0, "#070b16 #0c1222 #111a2e #17223a #243352 #eef2ff #a8b6d6 #7484a8", "#fbbf24 #f472b6 #3b82f6", "#fcd34d", "#1a1205", "Navy with gold, rose, and blue."),
+  th("glacier", "Glacier", 1, "#f2f8fd #e7f1fa #ffffff #edf5fc #d3e3f2 #0f2133 #4a6178 #6f8499", "#0284c7 #7c3aed #0d9488", "#0369a1", "#fff", "Light: ice blue, lavender, and mint."),
+  th("sakura", "Sakura", 1, "#fdf4f7 #fbe8ef #ffffff #fdf0f4 #f3d3df #3a1424 #7a4b5e #9a7383", "#db2777 #9333ea #0d9488", "#be185d", "#fff", "Light: cherry blossom pink and plum."),
+  th("citrus", "Citrus", 1, "#fbfbf1 #f3f5e1 #ffffff #f6f8e8 #e3e8c6 #1f2410 #565f36 #7a825c", "#ea580c #ca8a04 #65a30d", "#c2410c", "#fff", "Light: orange, mustard, and lime."),
+  th("paper", "Paper & Ink", 1, "#f8f5ef #f0ebe1 #fffdf8 #f5f0e6 #e3dccd #1d1a16 #5b544a #857c6f", "#1d4ed8 #dc2626 #0f766e", "#1d4ed8", "#fff", "Light: notebook paper with blue and red ink."),
+  th("arcade", "Arcade", 0, "#0b0b10 #12121a #181822 #20202d #30304a #f4f4ff #b4b4d6 #7c7ca6", "#facc15 #ef4444 #3b82f6", "#fde047", "#14110a", "Primary colors, retro arcade style."),
+];
+const THEME_VARS = ["--bg", "--panel", "--card", "--card2", "--line", "--ink", "--muted", "--faint"];
 function applySettings() {
-  const h = document.documentElement;
-  const dark = settings.theme === "dark" || (settings.theme === "auto" && matchMedia("(prefers-color-scheme: dark)").matches);
-  h.classList.toggle("light", !dark);
+  const h = document.documentElement, t = THEMES.find(x => x.id === settings.theme) || THEMES[0];
+  const light = t.auto ? !matchMedia("(prefers-color-scheme: dark)").matches : !!t.light;
+  h.classList.toggle("light", light);
+  h.dataset.theme = t.id;
+  const extra = ["--a1", "--a2", "--a3", "--red", "--red2", "--bar", "--on", "--red-bg"];
+  if (t.surf) {
+    t.surf.forEach((v, i) => h.style.setProperty(THEME_VARS[i], v));
+    [["--a1", t.acc[0]], ["--a2", t.acc[1]], ["--a3", t.acc[2]], ["--red", t.acc[0]], ["--red2", t.link], ["--bar", t.acc[1]], ["--on", t.on],
+     ["--red-bg", `color-mix(in srgb, ${t.acc[0]} 15%, transparent)`]].forEach(([k, v]) => h.style.setProperty(k, v));
+  } else [...THEME_VARS, ...extra].forEach(k => h.style.removeProperty(k));
   h.dataset.size = settings.textSize;
   h.dataset.font = IS_APPLE ? settings.font : "system";
-  h.classList.toggle("p3", IS_APPLE && settings.p3);
+  h.classList.toggle("p3", IS_APPLE && settings.p3 && !!t.auto);
   h.classList.toggle("dyn", IS_IOS && settings.dynType);
   h.classList.toggle("apple", IS_APPLE);
-  const tc = document.querySelector('meta[name="theme-color"]'); if (tc) tc.content = dark ? "#0a0a0a" : "#fafafa";
+  const tc = document.querySelector('meta[name="theme-color"]'); if (tc) tc.content = t.surf ? t.surf[0] : light ? "#fafafa" : "#0a0a0a";
+  drawWho();
+}
+function drawWho() {
+  const el = document.getElementById("who"); if (!el || !Cloud.user) return;
+  const st = el.querySelector("#syncState");
+  el.href = "#/profile";
+  el.innerHTML = `${avatarHTML(settings, 34)}<div style="min-width:0"><div class="whoname">${esc(displayName())}</div><div class="hint" id="syncState">${st ? esc(st.textContent) : ""}</div></div>`;
+}
+const displayName = () => { const u = Cloud.user; return (u && u.user_metadata && u.user_metadata.name) || (u && u.email ? u.email.split("@")[0] : "You"); };
+
+// ── XP, levels, badges ──
+const RANKS = ["Recruit", "Analyst I", "Analyst II", "Defender", "Threat Hunter", "Incident Responder", "Security Engineer", "Security Architect", "CISO", "Legend"];
+const LEVEL_XP = [0, 200, 500, 900, 1400, 2000, 2800, 3800, 5000, 6500];
+function progress() {
+  const at = load(K.attempts, []);
+  const answered = Object.values(stats).reduce((a, x) => a + (x.seen || 0), 0);
+  const xp = passed.size * 100 + answered * 5 + at.length * 150 + at.filter(a => a.scaled >= PASS).length * 250 + Object.values(quizBest).filter(v => v >= 100).length * 50;
+  const lv = LEVEL_XP.filter(x => xp >= x).length, cur = LEVEL_XP[lv - 1], nxt = LEVEL_XP[lv];
+  return { xp, lv, rank: RANKS[lv - 1], into: xp - cur, need: nxt != null ? nxt - cur : 0, next: nxt, answered, at, st: streaks() };
+}
+function badges(p) {
+  const list = [
+    ["First Steps", "Pass your first section quiz", "shield", passed.size >= 1],
+    ["Flawless", "Score 100% on a section quiz", "star", Object.values(quizBest).some(v => v >= 100)],
+    ["Century", "Answer 100 practice questions", "target", p.answered >= 100],
+    ["Question Grinder", "Answer 500 practice questions", "bolt", p.answered >= 500],
+    ["Exam Day", "Finish a practice exam", "receipt", p.at.length >= 1],
+    ["Passing Grade", "Score 750+ on a practice exam", "trophy", p.at.some(a => a.scaled >= PASS)],
+    ["Elite", "Score 850+ on a practice exam", "crown", p.at.some(a => a.scaled >= 850)],
+    ["Clean Record", "Finish an exam with zero proctor violations", "eye", p.at.some(a => a.endReason === "submitted" && !a.log.some(l => l.strike))],
+    ["Marathon", "Finish a 100-question exam", "medal", p.at.some(a => a.len === 100)],
+    ["On a Roll", "Study 3 days in a row", "flame", p.st.best >= 3],
+    ["Unstoppable", "Study 7 days in a row", "flame", p.st.best >= 7],
+  ];
+  noteDays().forEach(([d, n]) => list.push([`Day ${d} Cleared`, `Pass every section of ${n}`, "layers", NOTES.filter(x => x.day == d).every(x => passed.has(x.id))]));
+  return list.map(([name, how, ic, got]) => ({ name, how, ic, got }));
+}
+function levelBar(p) {
+  return `<div class="lvbar"><div class="between hint"><span><b class="lvtag">Lv ${p.lv}</b> ${esc(p.rank)}</span><span>${p.next != null ? `${p.into}/${p.need} XP to Lv ${p.lv + 1}` : `${p.xp} XP · max level`}</span></div>
+    <div class="prog"><div style="width:${p.next != null ? p.into / p.need * 100 : 100}%"></div></div></div>`;
+}
+// A burst of confetti in the theme's colors (skipped if the device asks for reduced motion).
+function confetti() {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const cs = getComputedStyle(document.documentElement), cols = ["--a1", "--a2", "--a3", "--good"].map(v => cs.getPropertyValue(v).trim() || "#ef2d3a");
+  const c = document.createElement("canvas"); c.className = "confetti"; document.body.appendChild(c);
+  const W = c.width = innerWidth, H = c.height = innerHeight, x = c.getContext("2d");
+  const ps = Array.from({ length: 160 }, () => ({ x: W / 2 + (Math.random() - .5) * W * .3, y: H * .35, vx: (Math.random() - .5) * 14, vy: -Math.random() * 13 - 4, r: Math.random() * 6.28, vr: (Math.random() - .5) * .3, s: 6 + Math.random() * 6, c: cols[Math.random() * cols.length | 0] }));
+  const t0 = performance.now();
+  const step = t => {
+    x.clearRect(0, 0, W, H);
+    ps.forEach(p => { p.vy += .35; p.vx *= .99; p.x += p.vx; p.y += p.vy; p.r += p.vr; x.save(); x.translate(p.x, p.y); x.rotate(p.r); x.fillStyle = p.c; x.fillRect(-p.s / 2, -p.s / 4, p.s, p.s / 2); x.restore(); });
+    if (t - t0 < 2600) requestAnimationFrame(step); else c.remove();
+  };
+  requestAnimationFrame(step);
+}
+function celebrate(prevLv) {
+  confetti();
+  const p = progress();
+  if (p.lv > prevLv && window.showToast) showToast(`Level up! You're now Lv ${p.lv}: ${p.rank}.`);
 }
 const setSetting = (k, v) => { settings[k] = v; settings._at = Date.now(); save(K.settings, settings); applySettings(); };
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applySettings);
-applySettings();
 
 // ═════════════════════════ grading ═════════════════════════
 function grade(it) {
@@ -134,7 +239,7 @@ function renderInteractive(it, box, onChange) {
       ol.innerHTML = "";
       it.arr.forEach((v, pos) => {
         const li = document.createElement("li"); li.draggable = true; li.dataset.pos = pos;
-        li.innerHTML = `<span class="pos">${pos + 1}</span><span class="txt"></span><span class="mv"><button type="button" aria-label="Move up">▲</button><button type="button" aria-label="Move down">▼</button></span>`;
+        li.innerHTML = `<span class="pos">${pos + 1}</span><span class="txt"></span><span class="mv"><button type="button" aria-label="Move up">${icon("up")}</button><button type="button" aria-label="Move down">${icon("down")}</button></span>`;
         $(".txt", li).textContent = p.items[v];
         const [up, dn] = $$("button", li);
         up.disabled = pos === 0; dn.disabled = pos === it.arr.length - 1;
@@ -158,7 +263,7 @@ function renderInteractive(it, box, onChange) {
 // Read-only review of an answered item (used in results + practice feedback).
 function reviewHTML(it, num) {
   const g = grade(it), topic = topicOf(it), sec = TOPIC_SECTION[topic];
-  const status = g.frac === 1 ? `<span class="tag good">✓ Correct</span>` : g.frac > 0 ? `<span class="tag" style="color:var(--warn);background:var(--warn-bg);border-color:transparent">◐ Partial ${g.right}/${g.of}</span>` : `<span class="tag bad">✗ ${it.k === "mcq" && !it.pick.length ? "Unanswered" : "Incorrect"}</span>`;
+  const status = g.frac === 1 ? `<span class="tag good">${icon("check")} Correct</span>` : g.frac > 0 ? `<span class="tag" style="color:var(--warn);background:var(--warn-bg);border-color:transparent">${icon("target")} Partial ${g.right}/${g.of}</span>` : `<span class="tag bad">${icon("x")} ${it.k === "mcq" && !it.pick.length ? "Unanswered" : "Incorrect"}</span>`;
   const beyond = it.k === "mcq" && it.q.x ? `<span class="tag info">Beyond your notes</span>` : "";
   let body = "", ex;
   if (it.k === "mcq") {
@@ -166,7 +271,7 @@ function reviewHTML(it, num) {
     body = `<p class="qtext" style="font-size:1rem">${esc(q.q)}</p><div class="choices">` + it.order.map((ci, i) => {
       const correct = ci < n, mine = it.pick.includes(ci);
       const cls = correct ? "right" : mine ? "wrong" : "";
-      const who = correct && mine ? "✓ Your answer" : correct ? "✓ Correct answer" : mine ? "✗ Your answer" : "";
+      const who = correct && mine ? icon("check") + " Your answer" : correct ? icon("check") + " Correct answer" : mine ? icon("x") + " Your answer" : "";
       return `<button class="choice ${cls}" disabled><span class="k">${"ABCDEF"[i]}</span><span>${esc(q.c[ci])}</span><span class="who">${who}</span></button>`;
     }).join("") + `</div>`;
     ex = q.e;
@@ -176,12 +281,12 @@ function reviewHTML(it, num) {
     if (p.type === "match") {
       body += `<table class="rvtable"><tr><th>Item</th><th>Your answer</th><th>Correct answer</th></tr>` + p.items.map(([txt, a], i) => {
         const ok = it.ans[i] === a;
-        return `<tr><td>${esc(txt)}</td><td class="${ok ? "ok" : "no"}">${ok ? "✓" : "✗"} ${esc(it.ans[i] || "(blank)")}</td><td>${esc(a)}</td></tr>`;
+        return `<tr><td>${esc(txt)}</td><td class="${ok ? "ok" : "no"}">${icon(ok ? "check" : "x")} ${esc(it.ans[i] || "(blank)")}</td><td>${esc(a)}</td></tr>`;
       }).join("") + `</table>`;
     } else {
       body += `<table class="rvtable"><tr><th>#</th><th>Your order</th><th>Correct order</th></tr>` + p.items.map((txt, pos) => {
         const ok = it.arr[pos] === pos;
-        return `<tr><td>${pos + 1}</td><td class="${ok ? "ok" : "no"}">${ok ? "✓" : "✗"} ${esc(p.items[it.arr[pos]])}</td><td>${esc(txt)}</td></tr>`;
+        return `<tr><td>${pos + 1}</td><td class="${ok ? "ok" : "no"}">${icon(ok ? "check" : "x")} ${esc(p.items[it.arr[pos]])}</td><td>${esc(txt)}</td></tr>`;
       }).join("") + `</table>`;
     }
     ex = p.e;
@@ -191,7 +296,7 @@ function reviewHTML(it, num) {
     <div class="top">${num != null ? `<b style="color:var(--ink)">Q${num}</b>` : ""} ${status} ${beyond} <span>Day ${dayOf(it)} · ${esc(topic)}</span>${sec && sec.obj ? `<span class="faint">· Obj ${sec.obj}</span>` : ""}</div>
     ${body}
     <div class="explain ${cls}"><b>Why:</b> ${esc(ex)}</div>
-    ${sec ? `<a class="notelink" href="#/notes/${sec.id}">📖 Go to your notes: Day ${sec.day} · ${esc(sec.title)} →</a>` : ""}
+    ${sec ? `<a class="notelink" href="#/notes/${sec.id}">${icon("book")} Go to your notes: Day ${sec.day} · ${esc(sec.title)} →</a>` : ""}
   </div>`;
 }
 
@@ -203,16 +308,17 @@ const route = (re, fn) => routes.push([re, fn]);
 function navHTML(path) {
   const on = p => path === p || (p !== "/" && path.startsWith(p)) ? " on" : "";
   const days = noteDays().map(([d, n]) => `<a class="sub${path.startsWith("/notes") && curDay === +d ? " on" : ""}" href="#/notes/${NOTES.find(s => s.day == d).id}">Day ${d}: ${esc(n)}</a>`).join("");
-  return `<a class="${on("/") && path === "/" ? "on" : ""}" href="#/">🏠 Dashboard</a>
+  return `<a class="${on("/") && path === "/" ? "on" : ""}" href="#/">${icon("home")} Dashboard</a>
     <div class="grp">Course</div>
-    <a class="${on("/notes")}" href="#/notes">📚 Notes</a>${days}
-    <a class="${on("/watchlist")}" href="#/watchlist">⭐ Exam Watchlist</a>
+    <a class="${on("/notes")}" href="#/notes">${icon("book")} Notes</a>${days}
+    <a class="${on("/watchlist")}" href="#/watchlist">${icon("star")} Exam Watchlist</a>
     <div class="grp">Test yourself</div>
-    <a class="${on("/practice")}" href="#/practice">✏️ Practice quiz</a>
-    <a class="${on("/exam")}" href="#/exam">🛡️ Practice exam</a>
-    <a class="${on("/results")}" href="#/results">📊 Score reports</a>
+    <a class="${on("/practice")}" href="#/practice">${icon("pencil")} Practice quiz</a>
+    <a class="${on("/exam")}" href="#/exam">${icon("shield")} Practice exam</a>
+    <a class="${on("/results")}" href="#/results">${icon("chart")} Score reports</a>
     <div class="grp">Account</div>
-    <a class="${on("/settings")}" href="#/settings">⚙️ Settings</a>`;
+    <a class="${on("/profile")}" href="#/profile">${icon("user")} Profile</a>
+    <a class="${on("/settings")}" href="#/settings">${icon("gear")} Settings</a>`;
 }
 let curDay = 1;
 const noteDays = () => Object.entries(DAYS).filter(([d]) => NOTES.some(s => s.day == d));
@@ -244,14 +350,25 @@ route(/^\/$/, () => {
   at.forEach(a => a.items.forEach(it => { const t = topicOf(it); const g = grade(it); (tp[t] ||= { r: 0, n: 0 }); tp[t].r += g.frac; tp[t].n++; }));
   const weak = Object.entries(tp).filter(([, v]) => v.n >= 2).map(([t, v]) => [t, v.r / v.n]).sort((a, b) => a[1] - b[1]).slice(0, 5);
 
+  const pr = progress();
+  const nextSec = NOTES[frontier()];
   view.innerHTML = `
-  <div class="hero between"><div><h1>Welcome back to <span class="grad">Security+</span></h1>
-    <div class="muted">CompTIA Security+ SY0-701 · Days 1–${Math.max(...Object.keys(DAYS).map(Number))} of your notebook</div></div>
-    <a class="btn" href="#/exam">Start a practice exam</a></div>
+  <div class="card herocard">
+    <div class="heroglow"></div>
+    <div class="between" style="position:relative">
+      <a class="row herome" href="#/profile" style="gap:16px">${avatarHTML(settings, 68)}<div><div class="muted">Welcome back,</div><h1 style="margin:0">${esc(displayName())}</h1>
+        <div class="hint">CompTIA Security+ SY0-701 · Days 1–${Math.max(...Object.keys(DAYS).map(Number))} of your notebook</div></div></a>
+      <div class="row">
+        <span class="pill" title="Days in a row you've studied">${icon("flame")} ${pr.st.cur}-day streak</span>
+        ${nextSec ? `<a class="btn ghost" href="#/notes/${nextSec.id}">${icon("play")} Continue: ${esc(nextSec.title)}</a>` : ""}
+        <a class="btn" href="#/exam">${icon("shield")} Start a practice exam</a></div>
+    </div>
+    <div style="position:relative;margin-top:16px">${levelBar(pr)}</div>
+  </div>
 
   <div class="grid g4">
     <div class="card tile"><div class="n">${at.length}</div><div class="l">Practice exams taken</div></div>
-    <div class="card tile"><div class="n">${best ?? "—"}</div><div class="l">Best score${best != null ? (best >= PASS ? " · ✓ passing" : " · below 750") : ""}</div></div>
+    <div class="card tile"><div class="n">${best ?? "—"}</div><div class="l">Best score${best != null ? (best >= PASS ? " · passing" : " · below 750") : ""}</div></div>
     <div class="card tile"><div class="n">${last ? last.scaled : "—"}</div><div class="l">Last score${last ? " · " + fmtDate(last.date) : ""}</div></div>
     <div class="card tile"><div class="n">${readPct}%</div><div class="l">Sections passed (${passed.size}/${NOTES.length})</div></div>
   </div>
@@ -274,7 +391,7 @@ route(/^\/$/, () => {
   }).join("")}</div>
 
   <div class="grid g2" style="margin-top:14px">
-    <div class="card"><div class="between"><h2 style="margin:0">⭐ Exam Watchlist</h2><a href="#/watchlist">See all</a></div>
+    <div class="card"><div class="between"><h2 style="margin:0" class="ih">${icon("star")} Exam Watchlist</h2><a href="#/watchlist">See all</a></div>
       <div class="list" style="margin-top:8px">${WATCHLIST.slice(0, 6).map(([t, id]) => `<a class="li" href="#/notes/${id}"><span>${t}</span><span class="faint">›</span></a>`).join("")}</div></div>
     <div class="card"><h2>Question bank</h2>
       <p class="muted" style="margin-top:0">${totalQ} questions: ${QUESTIONS.length} multiple choice (${QUESTIONS.filter(q => q.n).length} "choose two") and ${PBQS.length} performance-based. ${QUESTIONS.filter(q => q.x).length} are tagged <span class="tag info">Beyond your notes</span>: SY0-701 objective items your notes don't cover yet.</p>
@@ -289,7 +406,7 @@ function trendHTML(list) {
     <div class="axis">${[900, 750, 500, 100].map(v => `<span style="top:${100 - y(v)}%">${v}</span>`).join("")}</div>
     <div class="grid0"></div>
     <div class="ref" style="bottom:calc(22px + (100% - 22px) * ${y(PASS) / 100})"><b>750 pass</b></div>
-    ${list.map((a, i) => `<div class="col" data-tip="${esc(`${a.scaled} · ${a.scaled >= PASS ? "✓ Pass" : "✗ Fail"} · ${a.len} Qs · ${fmtDate(a.date)}`)}"><div class="b" style="height:${y(a.scaled)}%"></div><span class="x">#${attempts().length - list.length + i + 1}</span></div>`).join("")}
+    ${list.map((a, i) => `<div class="col" data-tip="${esc(`${a.scaled} · ${a.scaled >= PASS ? "Pass" : "Fail"} · ${a.len} Qs · ${fmtDate(a.date)}`)}"><div class="b" style="height:${y(a.scaled)}%"></div><span class="x">#${attempts().length - list.length + i + 1}</span></div>`).join("")}
   </div>`;
 }
 function bindTrend() {
@@ -304,9 +421,9 @@ function bindTrend() {
 // ═════════════════════════ notes ═════════════════════════
 function notesBanner() {
   const st = window.NOTES_STATUS || {};
-  if (st.error) return `<div class="callout warn">⚠️ Couldn't load your notes from Notion: ${esc(st.error)}. Check that the <code>NOTION_TOKEN</code> secret is set in Supabase and that the notebook page is shared with the integration.</div>`;
+  if (st.error) return `<div class="callout warn">${icon("alert")} Couldn't load your notes from Notion: ${esc(st.error)}. Check that the <code>NOTION_TOKEN</code> secret is set in Supabase and that the notebook page is shared with the integration.</div>`;
   const when = st.feed && st.feed.updated ? new Date(st.feed.updated).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
-  return `<div class="between hint" style="margin:4px 0 6px"><span>🔄 Synced live from your Notion notebook${when ? " · " + when : ""}</span><button class="btn ghost" id="notesRefresh" style="padding:6px 12px">Check Notion now</button></div>`;
+  return `<div class="between hint" style="margin:4px 0 6px"><span class="ih">${icon("refresh")} Synced live from your Notion notebook${when ? " · " + when : ""}</span><button class="btn ghost" id="notesRefresh" style="padding:6px 12px">Check Notion now</button></div>`;
 }
 document.addEventListener("click", async e => {
   if (e.target.id !== "notesRefresh") return;
@@ -324,7 +441,7 @@ route(/^\/notes$/, () => {
   view.innerHTML = `<h1>Course notes</h1><p class="muted">From your CompTIA Security+ Notebook. One module per class day.</p>
   ${notesBanner()}${noteDays().map(([d, name]) => `<div class="card" style="margin-top:14px"><div class="between"><h2 style="margin:0">Day ${d}: ${esc(name)}</h2><a class="btn ghost" href="#/practice/day-${d}">Quiz me on Day ${d}</a></div>
     <p class="muted">${esc(DAY_SUMMARIES[d] || "")}</p>
-    <div class="list">${NOTES.filter(s => s.day == d).map(s => `<a class="li" href="#/notes/${s.id}"><span>${passed.has(s.id) ? "✓ " : isUnlocked(s) ? "▶ " : "🔒 "}${esc(s.title)} ${s.w ? '<span class="tag star">⭐ Watchlist</span>' : ""}</span><span class="faint">${s.obj ? "Obj " + s.obj : ""}</span></a>`).join("")}</div></div>`).join("")}`;
+    <div class="list">${NOTES.filter(s => s.day == d).map(s => `<a class="li" href="#/notes/${s.id}"><span class="ih${passed.has(s.id) ? " done" : isUnlocked(s) ? "" : " lk"}">${icon(passed.has(s.id) ? "check" : isUnlocked(s) ? "play" : "lock")} ${esc(s.title)} ${s.w ? `<span class="tag star">${icon("star")} Watchlist</span>` : ""}</span><span class="faint">${s.obj ? "Obj " + s.obj : ""}</span></a>`).join("")}</div></div>`).join("")}`;
 });
 
 route(/^\/notes\/([\w-]+)$/, id => {
@@ -337,7 +454,7 @@ route(/^\/notes\/([\w-]+)$/, id => {
 
   if (!isUnlocked(s)) {
     const need = NOTES[frontier()];
-    view.innerHTML = tabs + `<div class="card lockpage"><div style="font-size:2.4rem">🔒</div><h1>${esc(s.title)}</h1>
+    view.innerHTML = tabs + `<div class="card lockpage"><div class="bigic">${icon("lock")}</div><h1>${esc(s.title)}</h1>
       <p class="muted">This section is locked. Sections unlock in order: pass each section's quiz with <b>${QUIZ_PASS * 100}% or higher</b> to open the next one.</p>
       <p>Next up: <b>Day ${need.day} · ${esc(need.title)}</b></p>
       <div class="row" style="justify-content:center"><a class="btn" href="#/notes/${need.id}">Go to ${esc(need.title)} ›</a></div></div>`;
@@ -345,14 +462,14 @@ route(/^\/notes\/([\w-]+)$/, id => {
   }
 
   const done = passed.has(id), n = quizSize(s), best = quizBest[id];
-  const status = done ? `<span class="tag good">✓ Passed${best != null ? " · best " + best + "%" : ""}</span>`
-    : best != null ? `<span class="tag bad">✗ Not passed yet · best ${best}%</span>` : `<span class="tag">Not attempted</span>`;
+  const status = done ? `<span class="tag good">${icon("check")} Passed${best != null ? " · best " + best + "%" : ""}</span>`
+    : best != null ? `<span class="tag bad">${icon("x")} Not passed yet · best ${best}%</span>` : `<span class="tag">Not attempted</span>`;
   const quizBtn = hasQuiz(s)
     ? `<a class="btn${done ? " ghost" : ""}" href="#/practice/${s.id}">${done ? "Retake section quiz" : `Take the section quiz (${n} Qs)`}</a>`
     : done ? "" : `<button class="btn" id="markDone" type="button">Mark complete &amp; continue ›</button>`;
   const nextBtn = !next ? "<span></span>" : done
     ? `<a class="btn ghost" href="#/notes/${next.id}">${esc(next.title)} ›</a>`
-    : `<span class="btn ghost locked" title="Pass this section's quiz to unlock">🔒 ${esc(next.title)}</span>`;
+    : `<span class="btn ghost locked" title="Pass this section's quiz to unlock">${icon("lock")} ${esc(next.title)}</span>`;
   const dayDone = daySecs.filter(x => passed.has(x.id)).length;
   const dayWatch = WATCHLIST.filter(([, wid]) => SECTION[wid].day === s.day);
 
@@ -360,9 +477,9 @@ route(/^\/notes\/([\w-]+)$/, id => {
   <div class="reader">
     <div class="toc"><input id="noteSearch" placeholder="Search all notes…" autocomplete="off"><div id="tocList"></div></div>
     <article class="note">
-      <div class="row" style="margin-bottom:6px">${s.w ? '<span class="tag star">⭐ Exam Watchlist</span>' : ""}${s.obj ? `<span class="tag">SY0-701 Obj ${s.obj}</span>` : ""}<span class="faint" style="font-size:.85rem">Section ${i + 1} of ${daySecs.length}</span></div>
+      <div class="row" style="margin-bottom:6px">${s.w ? `<span class="tag star">${icon("star")} Exam Watchlist</span>` : ""}${s.obj ? `<span class="tag">SY0-701 Obj ${s.obj}</span>` : ""}<span class="faint" style="font-size:.85rem">Section ${i + 1} of ${daySecs.length}</span></div>
       <h1>${esc(s.title)}</h1>
-      ${i === 0 && DAY_SUMMARIES[s.day] ? `<div class="callout">🎯 <b>Day ${s.day} in one sentence:</b> ${esc(DAY_SUMMARIES[s.day])}</div>` : ""}
+      ${i === 0 && DAY_SUMMARIES[s.day] ? `<div class="callout"><span class="ci">${icon("target")}</span><div class="cb"><b>Day ${s.day} in one sentence:</b> ${esc(DAY_SUMMARIES[s.day])}</div></div>` : ""}
       ${s.html}
       <div class="notefoot">
         ${prev ? `<a class="btn ghost" href="#/notes/${prev.id}">‹ ${esc(prev.title)}</a>` : "<span></span>"}
@@ -382,9 +499,9 @@ route(/^\/notes\/([\w-]+)$/, id => {
       <div class="card">
         <div class="between"><h2 style="margin:0">Day ${s.day} progress</h2><span class="hint">${dayDone}/${daySecs.length}</span></div>
         <div class="prog" style="margin:10px 0 6px"><div style="width:${dayDone / daySecs.length * 100}%"></div></div>
-        <div class="steps">${daySecs.map(x => { const st = passed.has(x.id) ? "✓" : isUnlocked(x) ? "▶" : "🔒"; return `<a class="${x.id === id ? "on" : ""} ${st === "🔒" ? "lk" : ""}" href="#/notes/${x.id}"><span class="ck">${st}</span><span>${esc(x.title)}</span></a>`; }).join("")}</div>
+        <div class="steps">${daySecs.map(x => { const st = passed.has(x.id) ? "check" : isUnlocked(x) ? "play" : "lock"; return `<a class="${x.id === id ? "on" : ""} ${st === "lock" ? "lk" : ""}" href="#/notes/${x.id}"><span class="ck">${icon(st)}</span><span>${esc(x.title)}</span></a>`; }).join("")}</div>
       </div>
-      ${dayWatch.length ? `<div class="card"><h2>⭐ Day ${s.day} on the exam</h2><div class="list">${dayWatch.map(([t, wid]) => `<a class="li" style="font-size:.86rem" href="#/notes/${wid}"><span>${t}</span></a>`).join("")}</div></div>` : ""}
+      ${dayWatch.length ? `<div class="card"><h2 class="ih">${icon("star")} Day ${s.day} on the exam</h2><div class="list">${dayWatch.map(([t, wid]) => `<a class="li" style="font-size:.86rem" href="#/notes/${wid}"><span>${t}</span></a>`).join("")}</div></div>` : ""}
     </aside>
   </div>`;
   const md = () => { passed.add(id); savePassed(); router(); };
@@ -394,15 +511,16 @@ route(/^\/notes\/([\w-]+)$/, id => {
     const t = term.trim().toLowerCase();
     const list = t ? NOTES.filter(x => (x.title + " " + x.html.replace(/<[^>]+>/g, " ")).toLowerCase().includes(t)) : daySecs;
     toc.innerHTML = (t ? `<div class="hint" style="margin:0 0 6px 4px">${list.length} match${list.length === 1 ? "" : "es"}</div>` : "") +
-      list.map(x => { const st = passed.has(x.id) ? "✓" : isUnlocked(x) ? "" : "🔒"; return `<a class="${x.id === id ? "on" : ""} ${st === "🔒" ? "lk" : ""}" href="#/notes/${x.id}"><span class="ck">${st}</span><span>${t ? `<span class="faint">D${x.day}</span> ` : ""}${esc(x.title)}${x.w ? " ⭐" : ""}</span></a>`; }).join("");
+      list.map(x => { const st = passed.has(x.id) ? "check" : isUnlocked(x) ? "" : "lock"; return `<a class="${x.id === id ? "on" : ""} ${st === "lock" ? "lk" : ""}" href="#/notes/${x.id}"><span class="ck">${st ? icon(st) : ""}</span><span>${t ? `<span class="faint">D${x.day}</span> ` : ""}${esc(x.title)}${x.w ? ` <span class="starmini">${icon("star")}</span>` : ""}</span></a>`; }).join("");
   };
   drawToc("");
   $("#noteSearch").oninput = e => drawToc(e.target.value);
+  $$(".note .ci[data-i]").forEach(el => { el.innerHTML = icon(el.dataset.i); });
   renderMermaid();
 });
 
 route(/^\/watchlist$/, () => {
-  view.innerHTML = `<h1>⭐ Exam Watchlist</h1><p class="muted">The exam-heavy topics flagged in your notebook. Each one links to its notes.</p>
+  view.innerHTML = `<h1 class="ih">${icon("star")} Exam Watchlist</h1><p class="muted">The exam-heavy topics flagged in your notebook. Each one links to its notes.</p>
   <div class="card"><div class="list">${WATCHLIST.map(([t, id]) => { const s = SECTION[id]; return `<a class="li" href="#/notes/${id}"><span>${t}</span><span class="faint" style="white-space:nowrap">Day ${s.day} ›</span></a>`; }).join("")}</div></div>
   <div class="row" style="margin-top:16px"><a class="btn" href="#/practice/watchlist">Quiz me on the Watchlist</a></div>`;
 });
@@ -499,6 +617,7 @@ function practiceSummary() {
   // Section quizzes are scored over ALL questions (quitting early counts the rest as wrong).
   const pct = Math.round(pts / (gate ? prac.items.length : done.length) * 100);
   let head;
+  const lv0 = progress().lv;
   if (gate) {
     const ok = pct >= QUIZ_PASS * 100;
     quizBest[gate.id] = Math.max(quizBest[gate.id] || 0, pct); save(K.best, quizBest);
@@ -508,7 +627,7 @@ function practiceSummary() {
     head = `<div class="card report"><div class="faint" style="font-size:.8rem;letter-spacing:.08em;text-transform:uppercase">Section quiz</div><h1 style="margin-top:4px">${esc(gate.title)}</h1>
       <div class="grid g3" style="align-items:center;margin-top:12px"><div><div class="hint">Your score</div><div class="bigscore">${pct}%</div></div>
       <div><div class="hint">Needed to pass</div><div class="bigscore" style="color:var(--muted)">${QUIZ_PASS * 100}%</div></div>
-      <div><div class="verdict ${ok ? "pass" : "fail"}">${ok ? "✓ PASSED" : "✗ NOT PASSED"}</div></div></div>
+      <div><div class="verdict ${ok ? "pass" : "fail"}">${icon(ok ? "check" : "x")} ${ok ? "PASSED" : "NOT PASSED"}</div></div></div>
       <p>${ok ? (wasNew ? `This section is now marked as read.${next ? ` <b>${esc(next.title)}</b> is unlocked.` : " You've finished every section."}` : "Passed again. Nice.")
         : `You need ${QUIZ_PASS * 100}% to mark this section as read and unlock the next one. Review what you missed below, re-read the notes, and retake it. You'll get a fresh set of questions.`}</p>
       <div class="row">${ok && next ? `<a class="btn" href="#/notes/${next.id}">Continue to ${esc(next.title)} ›</a>` : ""}
@@ -523,6 +642,7 @@ function practiceSummary() {
     <div class="card" style="margin-top:14px"><h2>Review</h2>${done.map((it, i) => reviewHTML(it, i + 1)).join("")}</div>`;
   const rt = $("#pRetake"); if (rt) rt.onclick = () => { location.hash = "#/practice/" + gate.id; router(); };
   window.scrollTo(0, 0);
+  if (gate ? pct >= QUIZ_PASS * 100 : pct >= 90 && done.length >= 5) celebrate(lv0);
 }
 
 document.addEventListener("keydown", e => {
@@ -537,7 +657,7 @@ document.addEventListener("keydown", e => {
 route(/^\/results$/, () => {
   const at = attempts();
   view.innerHTML = `<h1>Score reports</h1><p class="muted">Every practice exam you've finished, newest first. Saved in this browser.</p>
-  <div class="card">${at.length ? `<table class="plain"><tr><th>Date</th><th>Exam</th><th>Result</th><th class="num">Score</th><th></th></tr>${at.map(a => `<tr><td>${fmtDate(a.date)}</td><td>${a.len} questions${a.endReason !== "submitted" ? ` <span class="tag ${a.endReason === "terminated" ? "bad" : ""}">${a.endReason === "terminated" ? "Ended by proctor" : "Time expired"}</span>` : ""}</td><td>${a.scaled >= PASS ? '<span class="ok">✓ Pass</span>' : '<span class="no">✗ Fail</span>'}</td><td class="num"><b>${a.scaled}</b></td><td class="num"><a href="#/results/${a.id}">View report ›</a></td></tr>`).join("")}</table>`
+  <div class="card">${at.length ? `<table class="plain"><tr><th>Date</th><th>Exam</th><th>Result</th><th class="num">Score</th><th></th></tr>${at.map(a => `<tr><td>${fmtDate(a.date)}</td><td>${a.len} questions${a.endReason !== "submitted" ? ` <span class="tag ${a.endReason === "terminated" ? "bad" : ""}">${a.endReason === "terminated" ? "Ended by proctor" : "Time expired"}</span>` : ""}</td><td>${a.scaled >= PASS ? `<span class="ok">${icon("check")} Pass</span>` : `<span class="no">${icon("x")} Fail</span>`}</td><td class="num"><b>${a.scaled}</b></td><td class="num"><a href="#/results/${a.id}">View report ›</a></td></tr>`).join("")}</table>`
     : `<p class="muted">No exams yet.</p><a class="btn" href="#/exam">Take a practice exam</a>`}</div>`;
 });
 
@@ -556,7 +676,7 @@ route(/^\/results\/(\w+)$/, id => {
   const strikes = a.log.filter(l => l.strike).length;
 
   view.innerHTML = `
-  <div class="between noprint"><a href="#/results">‹ All score reports</a><button class="btn ghost" onclick="print()">Print / save PDF</button></div>
+  <div class="between noprint"><a href="#/results">‹ All score reports</a><button class="btn ghost" id="printBtn">Print / save PDF</button></div>
   <div class="card report" style="margin-top:12px">
     <div class="faint" style="font-size:.8rem;letter-spacing:.08em;text-transform:uppercase">Score report · practice exam</div>
     <h1 style="margin-top:4px">CompTIA Security+ (SY0-701)</h1>
@@ -564,11 +684,11 @@ route(/^\/results\/(\w+)$/, id => {
     <div class="grid g3" style="margin-top:20px;align-items:center">
       <div><div class="hint">Your score</div><div class="bigscore">${a.scaled}</div></div>
       <div><div class="hint">Passing score</div><div class="bigscore" style="color:var(--muted)">${PASS}</div></div>
-      <div><div class="hint">Result</div><div class="verdict ${pass ? "pass" : "fail"}">${pass ? "✓ PASS" : "✗ FAIL"}</div></div>
+      <div><div class="hint">Result</div><div class="verdict ${pass ? "pass" : "fail"}">${icon(pass ? "check" : "x")} ${pass ? "PASS" : "FAIL"}</div></div>
     </div>
     <div class="scale"><div class="fill" style="width:${(a.scaled - 100) / 8}%"></div>
       <div class="mk" style="left:${(PASS - 100) / 8}%"><b>750</b></div><span class="ends" style="left:0">100</span><span class="ends" style="right:0">900</span></div>
-    ${a.endReason === "terminated" ? `<div class="callout warn">⛔ <b>Exam ended by the proctor</b> after ${MAX_STRIKES} integrity violations. Unanswered questions were scored as incorrect.</div>` : a.endReason === "time" ? `<div class="callout tip">⏱ <b>Time expired.</b> Unanswered questions were scored as incorrect.</div>` : ""}
+    ${a.endReason === "terminated" ? `<div class="callout warn">${icon("stop")} <b>Exam ended by the proctor</b> after ${MAX_STRIKES} integrity violations. Unanswered questions were scored as incorrect.</div>` : a.endReason === "time" ? `<div class="callout tip">${icon("timer")} <b>Time expired.</b> Unanswered questions were scored as incorrect.</div>` : ""}
     <p class="hint">Scored like CompTIA's 100–900 scale: multiple choice = 1 point (a "choose two" needs both right), PBQs = ${PBQ_PTS} points with partial credit. CompTIA doesn't publish its exact scaling, so treat this as an estimate. Here, 750 ≈ ${Math.round((PASS - 100) / 8)}% of points.</p>
   </div>
 
@@ -597,8 +717,92 @@ route(/^\/results\/(\w+)$/, id => {
     $$("#rvF .chip").forEach(x => x.setAttribute("aria-pressed", x === b));
     $$("#rvList .rv").forEach(el => el.hidden = !(b.dataset.f === "all" || (b.dataset.f === "pbq" ? el.dataset.k === "pbq" : el.dataset.st === b.dataset.f)));
   });
+  $("#printBtn").onclick = () => print();
   const rr = $("#rvRetry");
   if (rr) rr.onclick = () => startPractice(a.items.filter(i => grade(i).frac < 1).map(i => [i.k === "mcq" ? i.q : i.p, i.k === "pbq"]), "All", false, "Missed on exam " + fmtDate(a.date));
+});
+
+// ═════════════════════════ profile ═════════════════════════
+// Uploaded pictures are cropped to a square and re-drawn as a 256px JPEG on this device, so only
+// plain image pixels are ever stored (no SVG/script, no photo location data).
+async function shrinkImage(file) {
+  if (!file || !/^image\//.test(file.type)) throw new Error("Choose an image file (JPG, PNG, HEIC, WebP).");
+  if (file.size > 20e6) throw new Error("That image is over 20 MB. Choose a smaller one.");
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error("That image couldn't be opened. Try a JPG or PNG.")); i.src = url; });
+    const c = document.createElement("canvas"); c.width = c.height = 256;
+    const sz = Math.min(img.naturalWidth, img.naturalHeight);
+    c.getContext("2d").drawImage(img, (img.naturalWidth - sz) / 2, (img.naturalHeight - sz) / 2, sz, sz, 0, 0, 256, 256);
+    return c.toDataURL("image/jpeg", 0.85);
+  } finally { URL.revokeObjectURL(url); }
+}
+
+route(/^\/profile$/, () => {
+  const p = progress(), bs = badges(p), got = bs.filter(b => b.got).length, u = Cloud.user;
+  const since = u.created_at ? new Date(u.created_at).toLocaleDateString([], { month: "long", year: "numeric" }) : "";
+  view.innerHTML = `
+  <div class="card profcard">
+    <div class="banner"></div>
+    <div class="profhead">
+      <div class="bigav">${avatarHTML(settings, 120)}</div>
+      <div class="profname">
+        <h1 id="pfName">${esc(displayName())}</h1>
+        <div class="hint">${esc(p.rank)} · Lv ${p.lv}${since ? " · studying since " + since : ""}</div>
+      </div>
+      <button class="btn ghost" id="pfEdit">${icon("pencil")} Edit name</button>
+    </div>
+    <form id="pfForm" class="row" hidden style="margin-top:12px"><input id="pfInput" maxlength="40" autocomplete="nickname" value="${esc(displayName())}"><button class="btn" type="submit">Save</button><button class="btn ghost" type="button" id="pfCancel">Cancel</button><span class="hint" id="pfMsg"></span></form>
+    <div style="margin-top:18px">${levelBar(p)}</div>
+  </div>
+
+  <div class="grid g4" style="margin-top:14px">
+    <div class="card tile"><div class="ticon">${icon("bolt")}</div><div class="n">${p.xp}</div><div class="l">Total XP</div></div>
+    <div class="card tile"><div class="ticon">${icon("flame")}</div><div class="n">${p.st.cur}</div><div class="l">Day streak (best ${p.st.best})</div></div>
+    <div class="card tile"><div class="ticon">${icon("target")}</div><div class="n">${p.answered}</div><div class="l">Questions answered</div></div>
+    <div class="card tile"><div class="ticon">${icon("medal")}</div><div class="n">${got}/${bs.length}</div><div class="l">Badges earned</div></div>
+  </div>
+
+  <div class="card" style="margin-top:14px"><div class="between"><h2 style="margin:0">Profile picture</h2><span class="hint">Pick a character or upload your own</span></div>
+    <div class="avgrid" id="avGrid">
+      ${AVATARS.map(a => `<button type="button" class="avpick" data-av="${a.id}" aria-pressed="${settings.avatar === a.id}">${avatarSVG(a.id)}<span>${a.name}</span></button>`).join("")}
+      <label class="avpick upload" aria-pressed="${settings.avatar === "upload"}">${settings.avatarImg && SAFE_IMG.test(settings.avatarImg) ? `<span class="avatar"><img src="${settings.avatarImg}" alt=""></span>` : `<span class="upic">${icon("upload")}</span>`}<span>${settings.avatarImg ? "Your photo" : "Upload photo"}</span><input type="file" id="avFile" accept="image/*" hidden></label>
+    </div>
+    <p class="hint" id="avMsg">Uploaded photos are cropped to a square, shrunk to 256 pixels, and saved to your account. Only you can see them.</p>
+    ${settings.avatarImg ? `<button class="btn ghost" id="avRemove" type="button">Remove my photo</button>` : ""}
+  </div>
+
+  <div class="card" style="margin-top:14px"><h2>Badges</h2>
+    <div class="badges">${bs.map(b => `<div class="badge${b.got ? " got" : ""}" title="${esc(b.how)}"><div class="bic">${icon(b.got ? b.ic : "lock")}</div><div><b>${esc(b.name)}</b><div class="hint">${esc(b.how)}</div></div></div>`).join("")}</div>
+  </div>
+
+  <div class="card" style="margin-top:14px"><h2>How XP works</h2>
+    <table class="plain"><tr><td>Pass a section quiz</td><td class="num">+100</td></tr><tr><td>Answer a practice question</td><td class="num">+5</td></tr>
+    <tr><td>Score 100% on a section quiz</td><td class="num">+50</td></tr><tr><td>Finish a practice exam</td><td class="num">+150</td></tr><tr><td>Pass a practice exam (750+)</td><td class="num">+250</td></tr></table>
+    <p class="hint">Ranks: ${RANKS.map((r, i) => `<span class="${i + 1 === p.lv ? "ok" : ""}">${i + 1}. ${r}</span>`).join(" · ")}</p></div>`;
+
+  const form = $("#pfForm");
+  $("#pfEdit").onclick = () => { form.hidden = false; $("#pfInput").focus(); $("#pfInput").select(); };
+  $("#pfCancel").onclick = () => { form.hidden = true; };
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const name = $("#pfInput").value.replace(/[\u0000-\u001f<>]/g, "").trim().slice(0, 40);
+    if (!name) { $("#pfMsg").textContent = "Enter a name."; return; }
+    $("#pfMsg").textContent = "Saving…";
+    const { error } = await Cloud.updateName(name);
+    if (error) { $("#pfMsg").textContent = error.message; return; }
+    $("#pfName").textContent = name; form.hidden = true; drawWho();
+  };
+  $$("#avGrid [data-av]").forEach(b => b.onclick = () => { setSetting("avatar", b.dataset.av); router(); });
+  $("#avFile").onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    $("#avMsg").textContent = "Processing…";
+    try { const data = await shrinkImage(f); settings.avatarImg = data; setSetting("avatar", "upload"); router(); }
+    catch (err) { $("#avMsg").textContent = err.message; $("#avMsg").className = "hint no"; }
+  };
+  const uploadTile = $("#avGrid .upload");
+  uploadTile.onclick = e => { if (settings.avatarImg && e.target.id !== "avFile" && settings.avatar !== "upload") { e.preventDefault(); setSetting("avatar", "upload"); router(); } };
+  const rm = $("#avRemove"); if (rm) rm.onclick = () => { settings.avatarImg = ""; setSetting("avatar", settings.avatar === "upload" ? "cat" : settings.avatar); router(); };
 });
 
 // ═════════════════════════ settings ═════════════════════════
@@ -606,35 +810,48 @@ route(/^\/results\/(\w+)$/, id => {
 // real iOS-style switches (with haptic feedback on iPhone); other browsers show a checkbox.
 const sw = (key, label, help) => `<label class="setrow"><div><div>${label}</div>${help ? `<div class="hint">${help}</div>` : ""}</div><input type="checkbox" switch data-set="${key}"${settings[key] ? " checked" : ""}></label>`;
 const seg = (key, opts) => `<div class="seg" data-seg="${key}">${opts.map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${settings[key] === v}">${l}</button>`).join("")}</div>`;
+function themeCard(t) {
+  const [bg, panel, card, , line, ink, muted] = t.surf || ["#0a0a0a", "#121214", "#18181b", "", "#27272a", "#ededed", "#a1a1aa"];
+  const [a1, a2, a3] = t.acc;
+  return `<button type="button" class="themecard" data-theme="${t.id}" aria-pressed="${settings.theme === t.id}">
+    <div class="tprev" style="background:radial-gradient(circle at 0% 0%, ${a1}55, transparent 55%), radial-gradient(circle at 100% 0%, ${a3}44, transparent 50%), ${bg};border-color:${line}">
+      <div class="tside" style="background:${panel};border-color:${line}"><i style="background:linear-gradient(90deg,${a1},${a2})"></i><i style="background:${muted}"></i><i style="background:${muted}"></i></div>
+      <div class="tmain"><div class="tcard" style="background:${card};border-color:${line}"><i style="background:${ink}"></i><i style="background:${muted};width:70%"></i><b style="background:linear-gradient(120deg,${a1},${a2},${a3})"></b></div>
+        <div class="tdots"><span style="background:${a1}"></span><span style="background:${a2}"></span><span style="background:${a3}"></span></div></div>
+    </div>
+    <div class="tname">${settings.theme === t.id ? icon("check") : ""} ${t.name}${t.light ? ' <span class="tag">Light</span>' : ""}${t.auto ? ' <span class="tag">Auto</span>' : ""}</div>
+    <div class="hint">${t.vibe}</div></button>`;
+}
 route(/^\/settings$/, () => {
-  const u = Cloud.user, name = (u.user_metadata && u.user_metadata.name) || "";
+  const u = Cloud.user;
   const p3 = matchMedia("(color-gamut: p3)").matches;
   const device = IS_IPAD ? "iPad" : IS_IOS ? "iPhone" : IS_MAC ? "Mac" : "this device";
   view.innerHTML = `<h1>Settings</h1><p class="muted">Saved to your account, so they follow you to every device.</p>
-  <div class="grid g2">
-    <div class="card"><h2>Account</h2>
-      <div class="setrow"><div><div>${esc(name || "Signed in")}</div><div class="hint">${esc(u.email)}</div></div><button class="btn ghost" id="signOut">Sign out</button></div>
+  <div class="card"><div class="between"><h2 style="margin:0" class="ih">${icon("palette")} Theme</h2><span class="hint">${THEMES.length} themes</span></div>
+    <div class="themegrid" id="themeGrid">${THEMES.map(themeCard).join("")}</div>
+    <div class="setrow" style="margin-top:8px"><div>Text size</div>${seg("textSize", [["sm", "<small>A</small>"], ["md", "A"], ["lg", "<b style=\"font-size:1.2em\">A</b>"]])}</div></div>
+  <div class="grid g2" style="margin-top:14px">
+    <div class="card"><h2 class="ih">${icon("user")} Account</h2>
+      <a class="setrow" href="#/profile" style="color:inherit;text-decoration:none"><div class="row" style="gap:12px">${avatarHTML(settings, 44)}<div><div>${esc(displayName())}</div><div class="hint">${esc(u.email)}</div></div></div><span class="btn ghost">Edit profile</span></a>
       <div class="setrow"><div><div>Password</div><div class="hint">We'll email you a link to change it.</div></div><button class="btn ghost" id="pwReset">Change password</button></div>
+      <div class="setrow"><div><div>Sign out</div><div class="hint">Also clears your saved data from this device. It stays in your account.</div></div><button class="btn ghost" id="signOut">${icon("logout")} Sign out</button></div>
       <p class="hint" id="acctMsg"></p></div>
-    <div class="card"><h2>Appearance</h2>
-      <div class="setrow"><div>Theme</div>${seg("theme", [["auto", "Auto"], ["dark", "Dark"], ["light", "Light"]])}</div>
-      <div class="setrow"><div>Text size</div>${seg("textSize", [["sm", "<small>A</small>"], ["md", "A"], ["lg", "<b style=\"font-size:1.2em\">A</b>"]])}</div>
-      <p class="hint">Auto follows your device's light/dark setting.</p></div>
+    <div class="card"><h2 class="ih">${icon("layers")} Study data</h2>
+      <div class="setrow"><div><div>Reset section progress</div><div class="hint">Re-locks every section so you have to pass the quizzes again. Exam score reports, XP from exams, and badges you earned from exams are kept.</div></div><button class="btn ghost" id="resetProg">Reset</button></div></div>
   </div>
   ${IS_APPLE ? `<div class="card apple-card" style="margin-top:14px"><div class="between"><h2 style="margin:0"> Only on Apple devices</h2><span class="tag">Detected: ${device}</span></div>
     <p class="hint">These use fonts, display tech, and Safari features that Windows and Android devices don't have.</p>
     <div class="setrow"><div><div>App font</div><div class="hint">Apple's system typefaces: SF Pro, SF Pro Rounded, New York, SF Mono</div></div>
       ${seg("font", [["system", "SF Pro"], ["rounded", "Rounded"], ["serif", "New York"], ["mono", "SF Mono"]])}</div>
     <div class="fontprev" data-font-preview>The quick brown fox: AES-256, SHA-2, and PKI.</div>
-    ${p3 ? sw("p3", "Vivid colors (Display P3)", "Uses the wider P3 color range of your Retina display for richer reds and greens.") : ""}
+    ${p3 ? sw("p3", "Vivid colors (Display P3)", "Uses the wider P3 color range of your Retina display for richer reds and greens in the Lectern theme.") : ""}
     ${IS_IOS ? sw("dynType", "Match my text size setting", `Follows the Text Size you set in ${device} Settings → Display &amp; Brightness (Dynamic Type).`) : ""}
     ${IS_IPAD ? sw("pencilOnly", "Apple Pencil only in the exam scratchpad", "After you touch the scratchpad with Apple Pencil, fingers and your palm are ignored. Pencil strokes get thicker the harder you press.") : ""}
-    ${IS_IOS && !isStandalone() ? `<div class="setrow"><div><div>Install as an app</div><div class="hint">Tap <b>Share ⬆︎</b> → <b>Add to Home Screen</b>. It opens full screen with its own icon, no Safari bars. ${IS_IPAD ? "" : "On iPhone, that's also how you take the proctored exam."}</div></div></div>` : ""}
+    ${IS_IOS && !isStandalone() ? `<div class="setrow"><div><div>Install as an app</div><div class="hint">Tap <b>Share</b> → <b>Add to Home Screen</b>. It opens full screen with its own icon, no Safari bars. ${IS_IPAD ? "" : "On iPhone, that's also how you take the proctored exam."}</div></div></div>` : ""}
     ${IS_MAC && IS_SAFARI && !isStandalone() ? `<div class="setrow"><div><div>Add to Dock</div><div class="hint">In Safari, choose <b>File → Add to Dock…</b> (macOS Sonoma or later). Lectern then opens as its own Mac app window.</div></div></div>` : ""}
-    ${isStandalone() ? `<div class="setrow"><div><div>✓ Running as an installed app</div><div class="hint">Full screen, with its own icon.</div></div></div>` : ""}
-  </div>` : ""}
-  <div class="card" style="margin-top:14px"><h2>Study data</h2>
-    <div class="setrow"><div><div>Reset section progress</div><div class="hint">Re-locks every section so you have to pass the quizzes again. Exam score reports are kept.</div></div><button class="btn ghost" id="resetProg">Reset</button></div></div>`;
+    ${isStandalone() ? `<div class="setrow"><div><div class="ih">${icon("check")} Running as an installed app</div><div class="hint">Full screen, with its own icon.</div></div></div>` : ""}
+  </div>` : ""}`;
+  $$("#themeGrid .themecard").forEach(b => b.onclick = () => { setSetting("theme", b.dataset.theme); router(); });
   $$("[data-set]").forEach(i => i.onchange = () => setSetting(i.dataset.set, i.checked));
   $$("[data-seg]").forEach(g => $$("button", g).forEach(b => b.onclick = () => {
     setSetting(g.dataset.seg, b.dataset.v); $$("button", g).forEach(x => x.setAttribute("aria-pressed", x === b));
@@ -659,13 +876,13 @@ route(/^\/exam$/, () => {
       <h2 style="margin:4px 0">${n} questions</h2><div class="muted">${c.min} minutes · ${c.pbq} PBQs + ${n - c.pbq} multiple choice</div></button>`).join("")}</div>
     <p class="hint">The real SY0-701 has up to 90 questions in 90 minutes, with PBQs first. Questions come from Days 1–${Math.max(...Object.keys(DAYS))} plus SY0-701 objective items for those sections, spread across every topic. You'll see questions you haven't seen recently first.</p></div>
   <div class="card" style="margin-top:14px"><h2>Exam rules</h2><ul class="rules">
-    <li>⏱ The timer starts when the exam starts and <b>doesn't pause</b>, not even if you reload. When time runs out, the exam is submitted.</li>
-    <li>➡️ <b>You can't go back.</b> An answer is final once you press Next. There's no cancel button.</li>
-    <li>🎥 Your <b>camera and microphone</b> must stay on the whole time. Nothing is recorded or uploaded; everything stays in this browser.</li>
-    <li>🔒 The exam runs in <b>full screen</b>. Leaving full screen, switching tabs or apps, pressing Back, reloading, or covering the camera counts as a <b>violation</b>.</li>
-    <li>⛔ After <b>${MAX_STRIKES} violations</b> the proctor ends your exam and scores what you've done.</li>
-    <li>🚫 Copy, paste, right-click, printing, and dev tools are blocked. Noise from the mic is flagged in the proctor log.</li>
-    <li>🧾 You get a CompTIA-style score report (100–900, pass at 750) with a full review and links back to your notes.</li></ul></div>
+    <li>${icon("timer")} The timer starts when the exam starts and <b>doesn't pause</b>, not even if you reload. When time runs out, the exam is submitted.</li>
+    <li>${icon("right")} <b>You can't go back.</b> An answer is final once you press Next. There's no cancel button.</li>
+    <li>${icon("camera")} Your <b>camera and microphone</b> must stay on the whole time. Nothing is recorded or uploaded; everything stays in this browser.</li>
+    <li>${icon("lock")} The exam runs in <b>full screen</b>. Leaving full screen, switching tabs or apps, pressing Back, reloading, or covering the camera counts as a <b>violation</b>.</li>
+    <li>${icon("stop")} After <b>${MAX_STRIKES} violations</b> the proctor ends your exam and scores what you've done.</li>
+    <li>${icon("ban")} Copy, paste, right-click, printing, and dev tools are blocked. Noise from the mic is flagged in the proctor log.</li>
+    <li>${icon("receipt")} You get a CompTIA-style score report (100–900, pass at 750) with a full review and links back to your notes.</li></ul></div>
   <div class="row" style="margin-top:16px"><button class="btn" id="toCheck">Continue to system check ›</button></div>`;
   const pick = n => { len = +n; $$("#lenPick .module").forEach(b => b.style.borderColor = b.dataset.n == n ? "var(--red)" : ""); };
   $$("#lenPick .module").forEach(b => b.onclick = () => pick(b.dataset.n)); pick(85);
@@ -687,7 +904,7 @@ route(/^\/exam\/check$/, () => {
   </div>`;
   const st = { cam: null, mic: null, fs: canLock(), mon: !(window.screen && window.screen.isExtended), secure: window.isSecureContext };
   const drawList = () => {
-    const row = (ok, label, help) => `<li><span class="st ${ok ? "ok" : ok === false ? "no" : "faint"}">${ok ? "✓" : ok === false ? "✗" : "…"}</span><div>${label}${help && ok !== true ? `<div class="hint">${help}</div>` : ""}</div></li>`;
+    const row = (ok, label, help) => `<li><span class="st ${ok ? "ok" : ok === false ? "no" : "faint"}">${ok ? icon("check") : ok === false ? icon("x") : "…"}</span><div>${label}${help && ok !== true ? `<div class="hint">${help}</div>` : ""}</div></li>`;
     $("#ckList").innerHTML =
       row(st.secure, "Secure connection", "The camera needs HTTPS or localhost. Host the site on HTTPS (for example GitHub Pages or Netlify).") +
       row(st.cam, "Camera", st.cam === false ? "Camera access was blocked or no camera was found. Allow it in the browser's address bar, then try again." : "Click \"Turn on camera & microphone.\"") +
@@ -706,7 +923,7 @@ route(/^\/exam\/check$/, () => {
       st.cam = checkMedia.getVideoTracks().length > 0; st.mic = checkMedia.getAudioTracks().length > 0;
       $("#ckVid").srcObject = checkMedia; $("#ckPh").hidden = true;
       startMeter(checkMedia, lv => { const el = $("#ckLvl"); if (el) el.style.width = Math.min(100, lv * 400) + "%"; });
-      $("#ckMedia").textContent = "✓ Camera & microphone on";
+      $("#ckMedia").innerHTML = icon("check") + " Camera &amp; microphone on";
     } catch (err) {
       // try separately so we know which one failed
       st.cam = await navigator.mediaDevices.getUserMedia({ video: true }).then(s => (s.getTracks().forEach(t => t.stop()), true)).catch(() => false);
@@ -892,16 +1109,16 @@ function showLock(kind, msg) {
   const box = $("#lockBox"); $("#lock").hidden = false;
   const fsNeeded = !fsEl() && !isStandalone();
   if (kind === "warn") {
-    box.innerHTML = `<h2>⚠️ Violation ${EX.strikes} of ${MAX_STRIKES}</h2><p>${esc(msg)}.</p>
+    box.innerHTML = `<h2 class="ih">${icon("alert")} Violation ${EX.strikes} of ${MAX_STRIKES}</h2><p>${esc(msg)}.</p>
       <p class="muted">${MAX_STRIKES - EX.strikes === 1 ? "<b>One more violation and the proctor will end your exam.</b>" : `${MAX_STRIKES - EX.strikes} more violations will end your exam.`} The timer is still running.</p>
       <button class="btn" id="lockGo">${fsNeeded ? "Return to full screen and continue" : "I understand, continue"}</button>`;
   } else if (kind === "media") {
-    box.innerHTML = `<h2>🎥 Camera or microphone lost</h2><p>Your exam can't continue until the camera and microphone are back on. The timer is still running.</p><button class="btn" id="lockGo">Reconnect camera &amp; microphone</button><p class="hint" id="lockErr"></p>`;
+    box.innerHTML = `<h2 class="ih">${icon("camera")} Camera or microphone lost</h2><p>Your exam can't continue until the camera and microphone are back on. The timer is still running.</p><button class="btn" id="lockGo">Reconnect camera &amp; microphone</button><p class="hint" id="lockErr"></p>`;
   } else if (kind === "resume") {
-    box.innerHTML = `<h2>🔒 Exam in progress</h2><p>The page was reloaded or closed during your exam. This has been logged as a violation, and the timer kept running (<b>${fmtTime((EX.endsAt - Date.now()) / 1000)}</b> left).</p>
+    box.innerHTML = `<h2 class="ih">${icon("lock")} Exam in progress</h2><p>The page was reloaded or closed during your exam. This has been logged as a violation, and the timer kept running (<b>${fmtTime((EX.endsAt - Date.now()) / 1000)}</b> left).</p>
       <p class="muted">You're on question ${EX.i + 1} of ${EX.items.length}. Your answers so far are saved.</p><button class="btn" id="lockGo">Resume exam (camera + full screen)</button><p class="hint" id="lockErr"></p>`;
   } else if (kind === "fs") {
-    box.innerHTML = `<h2>🔒 Full screen required</h2><p>The exam has to stay in full screen.</p><button class="btn" id="lockGo">Return to full screen</button>`;
+    box.innerHTML = `<h2 class="ih">${icon("lock")} Full screen required</h2><p>The exam has to stay in full screen.</p><button class="btn" id="lockGo">Return to full screen</button>`;
   }
   $("#lockGo").onclick = async () => {
     if (kind === "media" || kind === "resume") {
@@ -990,6 +1207,7 @@ function finishExam(reason) {
     id: EX.id, date: EX.start, start: EX.start, len: EX.len, minutes: EX.minutes, usedSec: (end - EX.start) / 1000,
     endReason: reason, scaled: Math.round(100 + 800 * pts / max), pts, max, items: EX.items, log: EX.log,
   };
+  const lv0 = progress().lv;
   let list = [attempt, ...attempts()].slice(0, 25);
   while (!save(K.attempts, list) && list.length > 1) list = list.slice(0, -1);
   save(K.active, null);
@@ -998,8 +1216,10 @@ function finishExam(reason) {
   $("#lock").hidden = true; $("#exam").hidden = true; $("#app").hidden = false;
   location.hash = "#/results/" + attempt.id;
   router();
+  if (attempt.scaled >= PASS) setTimeout(() => celebrate(lv0), 300);
 }
 
 // ═════════════════════════ go ═════════════════════════
+applySettings();
 router();
 };

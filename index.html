@@ -3,6 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- Security: only this site's own scripts (plus the pinned Mermaid diagram library) may run, and the
+     page may only talk to its own Supabase project. Inline scripts are blocked. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https://ljhqaxntazqlkxfhosfe.supabase.co wss://ljhqaxntazqlkxfhosfe.supabase.co https://cdn.jsdelivr.net; media-src 'self' blob:; worker-src 'self'; manifest-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; upgrade-insecure-requests">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<script src="boot.js"></script>
 <title>Lectern · Security+ Hub</title>
 <meta name="theme-color" content="#0a0a0a">
 <meta name="description" content="Security+ SY0-701 study hub: notes, section quizzes, and a proctored practice exam.">
@@ -59,15 +64,17 @@
     <canvas id="scratchCv"></canvas>
   </div>
   <footer class="xfoot">
-    <button class="btn ghost" id="xScratch" type="button">✏️ Scratchpad</button>
+    <button class="btn ghost" id="xScratch" type="button">Scratchpad</button>
     <span class="hint" id="xHint">Answers are final once you move on. You can't go back.</span>
     <button class="btn" id="xNext" type="button">Next ›</button>
   </footer>
   <div class="lock" id="lock" hidden><div class="lockbox" id="lockBox"></div></div>
 </div>
 
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script src="vendor/supabase-2.45.4.min.js" integrity="sha384-GFr3yTh5lJznCbZfpTtXnwboFsxqtTQoeTZCRHhE0579KrRmlCzen5AA8ohaB5ug"></script>
 <script src="config.js"></script>
+<script src="icons.js"></script>
+<script src="avatars.js"></script>
 <script src="questions.js"></script>
 <script src="questions-extra.js"></script>
 <script src="questions-objectives.js"></script>
@@ -75,8 +82,5 @@
 <script src="notes-meta.js"></script>
 <script src="app.js"></script>
 <script src="cloud.js"></script>
-<script>
-  if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
-</script>
 </body>
 </html>

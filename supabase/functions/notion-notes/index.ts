@@ -1,5 +1,7 @@
 // Supabase Edge Function: reads the "CompTIA Security+ Notebook" from Notion and returns it as
-// sections the site can show. Only signed-in users can call it (Supabase checks the JWT).
+// sections the site can show. Only signed-in users can call it: the gateway checks the JWT, and
+// the function then asks Supabase Auth who the token belongs to, so the public anon key alone
+// (which is also a valid JWT) is refused.
 //
 // Secrets (Supabase dashboard → Edge Functions → Secrets):
 //   NOTION_TOKEN      the Notion integration's secret (the notebook page must be shared with it)
@@ -14,11 +16,32 @@ const ROOT = Deno.env.get("NOTION_ROOT_PAGE") ?? "3fc3f5d2-676a-81e4-a7cb-d0dd72
 const TOKEN = Deno.env.get("NOTION_TOKEN") ?? "";
 const CACHE_MS = 5 * 60 * 1000;
 
-const cors = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-};
+const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
+const ANON = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
+// Sites allowed to call this from a browser. Add the new address here if the site moves.
+const ORIGINS = (Deno.env.get("ALLOWED_ORIGINS") ?? "https://mjean1968.github.io,http://localhost:8765").split(",").map((o) => o.trim());
+
+function corsFor(req: Request) {
+  const o = req.headers.get("Origin") ?? "";
+  return {
+    "Access-Control-Allow-Origin": ORIGINS.includes(o) ? o : ORIGINS[0],
+    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+    "Access-Control-Allow-Methods": "GET, OPTIONS",
+    "Vary": "Origin",
+    "Cache-Control": "private, no-store",
+    "X-Content-Type-Options": "nosniff",
+  };
+}
+
+// A real signed-in user, not just the public anon key.
+async function isUser(req: Request): Promise<boolean> {
+  const auth = req.headers.get("Authorization") ?? "";
+  if (!auth.startsWith("Bearer ")) return false;
+  const r = await fetch(`${SUPABASE_URL}/auth/v1/user`, { headers: { Authorization: auth, apikey: ANON } });
+  if (!r.ok) return false;
+  const u = await r.json().catch(() => null);
+  return !!(u && u.id && u.role === "authenticated");
+}
 
 let cache: { at: number; body: string } | null = null;
 
@@ -77,6 +100,20 @@ function calloutClass(color = "") {
   return "callout";
 }
 
+// The site draws its own line icons instead of emoji: map a callout's emoji to an icon name.
+function iconFor(emoji = "", color = "") {
+  const m: [RegExp, string][] = [
+    [/🧠|💡|✨/u, "bulb"], [/⚠|❗|🚨|⛔|🛑/u, "alert"], [/⭐|🌟/u, "star"], [/🎯/u, "target"],
+    [/🔑|🗝/u, "key"], [/🔒|🔐|🛡/u, "lock"], [/📌|📍/u, "pin"], [/📝|✏|🖊/u, "pencil"],
+    [/✅|✔/u, "check"], [/❌|✖/u, "x"], [/⏱|⏰|🕒/u, "timer"], [/📊|📈/u, "chart"], [/📚|📖/u, "book"],
+  ];
+  for (const [re, name] of m) if (re.test(emoji)) return name;
+  if (color.startsWith("yellow") || color.startsWith("orange")) return "bulb";
+  if (color.startsWith("red") || color.startsWith("pink")) return "alert";
+  return "info";
+}
+const noEmoji = (s: string) => s.replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B50}\u{FE0F}]/gu, "").replace(/\s{2,}/g, " ").trim();
+
 function render(blocks: Block[] = []): string {
   let html = "";
   for (let i = 0; i < blocks.length; i++) {
@@ -97,8 +134,8 @@ function render(blocks: Block[] = []): string {
       case "paragraph": { const r = rich(v.rich_text); html += r ? `<p>${r}</p>` : ""; html += render(b._kids); break; }
       case "heading_1": case "heading_2": case "heading_3": html += `<h3>${rich(v.rich_text)}</h3>`; break;
       case "callout": {
-        const icon = v.icon?.type === "emoji" ? v.icon.emoji + " " : "";
-        html += `<div class="${calloutClass(v.color)}">${icon}${rich(v.rich_text)}${render(b._kids)}</div>`;
+        const ic = iconFor(v.icon?.type === "emoji" ? v.icon.emoji : "", v.color);
+        html += `<div class="${calloutClass(v.color)}"><span class="ci" data-i="${ic}"></span><div class="cb">${rich(v.rich_text)}${render(b._kids)}</div></div>`;
         break;
       }
       case "quote": html += `<div class="callout">${rich(v.rich_text)}${render(b._kids)}</div>`; break;
@@ -109,7 +146,7 @@ function render(blocks: Block[] = []): string {
       }
       case "divider": html += "<hr>"; break;
       case "toggle": html += `<details><summary>${rich(v.rich_text)}</summary>${render(b._kids)}</details>`; break;
-      case "to_do": html += `<p>${v.checked ? "☑" : "☐"} ${rich(v.rich_text)}</p>`; break;
+      case "to_do": html += `<p class="todo${v.checked ? " done" : ""}">${rich(v.rich_text)}</p>`; break;
       case "image": {
         const url = v.type === "external" ? v.external.url : v.file?.url;
         if (url) html += `<img src="${esc(url)}" alt="${esc(plain(v.caption))}" loading="lazy">`;
@@ -140,7 +177,7 @@ async function build() {
   let inWatch = false;
   for (const b of root) {
     if (b.type.startsWith("heading_")) inWatch = /watchlist/i.test(plain(b[b.type].rich_text));
-    else if (inWatch && b.type === "bulleted_list_item") watchlist.push(rich(b.bulleted_list_item.rich_text));
+    else if (inWatch && b.type === "bulleted_list_item") watchlist.push(noEmoji(rich(b.bulleted_list_item.rich_text)));
   }
 
   const dayPages = root.filter((b) => b.type === "child_page")
@@ -161,7 +198,7 @@ async function build() {
         const raw = plain(b[b.type].rich_text).trim();
         const num = raw.match(/^(\d+)\.\s*/);
         const fixes = /corrected/i.test(raw);
-        const title = raw.replace(/^\d+\.\s*/, "").replace(/^✅\s*/, "").replace(/\s*⭐.*$/, "").trim();
+        const title = noEmoji(raw.replace(/^\d+\.\s*/, "").replace(/\s*⭐.*$/, ""));
         cur = { day, num: num ? Number(num[1]) : null, fixes, title, w: raw.includes("⭐"), blocks: [] };
         secs.push(cur);
       } else if (!cur) {
@@ -177,7 +214,10 @@ async function build() {
 }
 
 Deno.serve(async (req) => {
+  const cors = corsFor(req);
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  if (req.method !== "GET") return new Response("Method not allowed", { status: 405, headers: cors });
+  if (!(await isUser(req))) return new Response(JSON.stringify({ error: "Sign in to see your notes" }), { status: 401, headers: { ...cors, "Content-Type": "application/json" } });
   if (!TOKEN) return new Response(JSON.stringify({ error: "NOTION_TOKEN secret is not set" }), { status: 500, headers: { ...cors, "Content-Type": "application/json" } });
   try {
     const fresh = new URL(req.url).searchParams.has("fresh");
@@ -185,6 +225,7 @@ Deno.serve(async (req) => {
     return new Response(cache.body, { headers: { ...cors, "Content-Type": "application/json" } });
   } catch (e) {
     if (cache) return new Response(cache.body, { headers: { ...cors, "Content-Type": "application/json", "X-Stale": "1" } });
-    return new Response(JSON.stringify({ error: String((e as Error).message || e) }), { status: 502, headers: { ...cors, "Content-Type": "application/json" } });
+    console.error(e);
+    return new Response(JSON.stringify({ error: "Couldn't reach Notion right now" }), { status: 502, headers: { ...cors, "Content-Type": "application/json" } });
   }
 });

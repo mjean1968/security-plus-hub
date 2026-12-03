@@ -1,7 +1,7 @@
 // Service worker: lets the installed app open fast and survive a flaky connection.
 // Network first (so updates show up right away), falling back to the cached copy.
 // Supabase calls (accounts, notes) are never cached here.
-const CACHE = "lectern-v1";
+const CACHE = "lectern-v2";
 self.addEventListener("install", e => self.skipWaiting());
 self.addEventListener("activate", e => e.waitUntil(
   caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())
