@@ -22,10 +22,11 @@ create table if not exists public.exam_attempts (
 alter table public.user_data     enable row level security;
 alter table public.exam_attempts enable row level security;
 
-create policy "user_data: read own"   on public.user_data for select using (auth.uid() = user_id);
-create policy "user_data: insert own" on public.user_data for insert with check (auth.uid() = user_id);
-create policy "user_data: update own" on public.user_data for update using (auth.uid() = user_id) with check (auth.uid() = user_id);
+create policy "user_data: read own"   on public.user_data for select using ((select auth.uid()) = user_id);
+create policy "user_data: insert own" on public.user_data for insert with check ((select auth.uid()) = user_id);
+create policy "user_data: update own" on public.user_data for update using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
 
-create policy "attempts: read own"   on public.exam_attempts for select using (auth.uid() = user_id);
-create policy "attempts: insert own" on public.exam_attempts for insert with check (auth.uid() = user_id);
-create policy "attempts: delete own" on public.exam_attempts for delete using (auth.uid() = user_id);
+create policy "attempts: read own"   on public.exam_attempts for select using ((select auth.uid()) = user_id);
+create policy "attempts: insert own" on public.exam_attempts for insert with check ((select auth.uid()) = user_id);
+create policy "attempts: update own" on public.exam_attempts for update using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
+create policy "attempts: delete own" on public.exam_attempts for delete using ((select auth.uid()) = user_id);
