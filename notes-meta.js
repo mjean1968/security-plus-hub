@@ -46,11 +46,12 @@ const SECTION_MAP = {
   "4:3": ["d4-social", ["Phishing", "Social Engineering"], "2.2"],
   "4:4": ["d4-surfaces", ["Attack Surfaces"], "2.2"],
   "4:5": ["d4-supply", ["Supply Chain"], "2.2"],
-  "4:6": ["d4-appvulns", ["Memory Injection", "Buffer Overflow"], "2.3"],
+  "4:6": ["d4-appvulns", ["Memory Injection", "Buffer Overflow", "Race Conditions & Updates"], "2.3"],
   "4:7": ["d4-web", ["Misconfigurations", "SQL Injection", "XSS & CSRF"], "2.3"],
   "4:8": ["d4-hwvirt", ["Hardware & Firmware", "Hypervisors"], "2.3"],
   "4:9": ["d4-cloud", ["Cloud Threats"], "2.3"],
   "4:10": ["d4-mobile", ["Mobile Devices"], "2.3"],
+  "4:11": ["d4-othervulns", ["Zero-Day & Crypto Vulns"], "2.3"],
   "4:fixes": ["d4-fixes", [], ""],
 };
 

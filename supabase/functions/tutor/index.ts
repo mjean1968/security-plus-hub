@@ -131,6 +131,8 @@ Don't read the notes back. Teach the material like a live class: open with why t
 explain each idea in your own words with analogies and real-world scenarios, connect ideas to each
 other, call out exam traps and memory tricks, pose a quick "pause and think" question now and then and
 answer it, and finish with a short recap of what to remember for the exam.
+The goal is passing SY0-701: if the notes get something wrong, teach the correct version (and say so
+briefly), and add anything the exam commonly tests on this topic that the notes leave out.
 Write for the ear: conversational sentences, no markdown, no bullet symbols, no emoji, no URLs, spell
 out symbols ("and" not "&"). Say acronyms the way an instructor would the first time, then use them.
 Aim for roughly 6 to 10 minutes of speech (about 900 to 1500 words), split into 8 to 20 paragraphs.`;
@@ -167,9 +169,12 @@ when asked for a "choose two"). Vary question shapes: scenario, definition-in-co
 "MOST likely", "FIRST step", comparing two similar terms. Never copy real exam items.
 
 For each requested item, in the same order:
-- mode "new": write a fresh question on that topic (use the notes excerpt for what the student studied,
-  but you may test standard SY0-701 knowledge on the topic too). It must not resemble the "already used"
-  questions listed.
+- mode "new": write a fresh question on that topic aimed at what the real SY0-701 exam is MOST likely to
+  ask about it under the official objectives, not only what the notes say. The student's goal is to pass
+  the exam, so favor high-yield material: commonly confused term pairs, "BEST/MOST likely/FIRST" judgment
+  calls, attack-to-defense matching, and scenario identification. The notes excerpt shows what the student
+  studied; go beyond it when the exam would. If the notes contain an error, write the question on the
+  correct fact. It must not resemble the "already used" questions listed.
 - mode "reword": write a question that tests the SAME concept and has the SAME correct idea as the
   original, but is reworded so it looks different: a new scenario or framing, reordered or rephrased
   choices, and different distractors where sensible. It should feel like a trickier cousin of the
