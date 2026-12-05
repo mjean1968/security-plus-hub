@@ -488,7 +488,7 @@ body.has-player #view { padding-bottom: 120px; }
 .zoombtn { position: absolute; top: 8px; right: 8px; display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--ink); font: inherit; font-size: .8rem; cursor: pointer; opacity: .85; }
 .zoombtn .ic { width: 1em; height: 1em; }
 .zoomable:hover .zoombtn, .zoombtn:focus-visible { opacity: 1; border-color: var(--red); }
-.zoombox { position: fixed; inset: 0; z-index: 1000; background: rgba(8, 8, 10, .92); display: flex; flex-direction: column; }
+.zoombox { position: fixed; inset: 0; z-index: 1000; background: rgba(8, 8, 10, .97); display: flex; backdrop-filter: blur(6px); flex-direction: column; }
 html.light .zoombox { background: rgba(250, 250, 252, .97); }
 .zoombox .zbar { display: flex; align-items: center; gap: 6px; padding: 10px 14px; justify-content: flex-end; }
 .zoombox .zbar .hint { margin-right: auto; }

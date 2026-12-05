@@ -448,10 +448,10 @@ function renderMermaid() {
 }
 
 // ───── Enlarge any diagram: Mermaid charts, text diagrams, and images open full screen with zoom + pan.
-const isTextDiagram = pre => !pre.classList.contains("mermaid") && /[+|][-=]{2,}|[─│┌┐└┘├┤]|-->|<--|==>/.test(pre.textContent) && pre.textContent.split("\n").length >= 3;
 function markZoomables() {
   $$(".note pre.mermaid, .note img, .note pre").forEach(el => {
-    if (el.closest(".zoomable") || (el.tagName === "PRE" && !el.classList.contains("mermaid") && !isTextDiagram(el))) return;
+    // Every multi-line <pre> in the notes is a diagram or worked example (the notes have no program code).
+    if (el.closest(".zoomable") || (el.tagName === "PRE" && !el.classList.contains("mermaid") && el.textContent.trim().split("\n").length < 2)) return;
     const w = document.createElement("div"); w.className = "zoomable";
     el.replaceWith(w); w.appendChild(el);
     w.insertAdjacentHTML("beforeend", `<button class="zoombtn" type="button" aria-label="Enlarge diagram">${icon("expand")} Enlarge</button>`);
