@@ -40,6 +40,18 @@ const SECTION_MAP = {
   "3:12": ["d3-tools", ["Crypto Tools", "Obfuscation"], "1.4"],
   "3:13": ["d3-blockchain", ["Blockchain"], "1.4"],
   "3:fixes": ["d3-fixes", [], ""],
+
+  "4:1": ["d4-actors", ["Threat Actors"], "2.1"],
+  "4:2": ["d4-motives", ["Motivations"], "2.1"],
+  "4:3": ["d4-social", ["Phishing", "Social Engineering"], "2.2"],
+  "4:4": ["d4-surfaces", ["Attack Surfaces"], "2.2"],
+  "4:5": ["d4-supply", ["Supply Chain"], "2.2"],
+  "4:6": ["d4-appvulns", ["Memory Injection", "Buffer Overflow"], "2.3"],
+  "4:7": ["d4-web", ["Misconfigurations", "SQL Injection", "XSS & CSRF"], "2.3"],
+  "4:8": ["d4-hwvirt", ["Hardware & Firmware", "Hypervisors"], "2.3"],
+  "4:9": ["d4-cloud", ["Cloud Threats"], "2.3"],
+  "4:10": ["d4-mobile", ["Mobile Devices"], "2.3"],
+  "4:fixes": ["d4-fixes", [], ""],
 };
 
 // SY0-701 objectives used on the score report.
@@ -48,6 +60,9 @@ const OBJECTIVES = {
   "1.2": "Summarize fundamental security concepts",
   "1.3": "Explain the importance of change management processes and the impact to security",
   "1.4": "Explain the importance of using appropriate cryptographic solutions",
+  "2.1": "Compare and contrast common threat actors and motivations",
+  "2.2": "Explain common threat vectors and attack surfaces",
+  "2.3": "Explain various types of vulnerabilities",
   "4.6": "Given a scenario, implement and maintain identity and access management",
 };
 

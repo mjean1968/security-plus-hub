@@ -446,6 +446,84 @@ function renderMermaid() {
   mermaidLoading ||= import("https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.esm.min.mjs").then(m => { m.default.initialize({ startOnLoad: false, theme: document.documentElement.classList.contains("light") ? "default" : "dark" }); return m.default; });
   mermaidLoading.then(m => m.run({ querySelector: ".note pre.mermaid" })).catch(() => {});
 }
+
+// ───── Enlarge any diagram: Mermaid charts, text diagrams, and images open full screen with zoom + pan.
+const isTextDiagram = pre => !pre.classList.contains("mermaid") && /[+|][-=]{2,}|[─│┌┐└┘├┤]|-->|<--|==>/.test(pre.textContent) && pre.textContent.split("\n").length >= 3;
+function markZoomables() {
+  $$(".note pre.mermaid, .note img, .note pre").forEach(el => {
+    if (el.closest(".zoomable") || (el.tagName === "PRE" && !el.classList.contains("mermaid") && !isTextDiagram(el))) return;
+    const w = document.createElement("div"); w.className = "zoomable";
+    el.replaceWith(w); w.appendChild(el);
+    w.insertAdjacentHTML("beforeend", `<button class="zoombtn" type="button" aria-label="Enlarge diagram">${icon("expand")} Enlarge</button>`);
+  });
+}
+document.addEventListener("click", e => {
+  const z = e.target.closest(".note .zoomable");
+  if (!z || e.target.closest("a")) return;
+  openZoom(z.firstElementChild);
+});
+function openZoom(src) {
+  if (!src || $("#zoomBox")) return;
+  const box = document.createElement("div");
+  box.id = "zoomBox"; box.className = "zoombox"; box.setAttribute("role", "dialog"); box.setAttribute("aria-modal", "true"); box.setAttribute("aria-label", "Enlarged diagram");
+  box.innerHTML = `<div class="zbar"><span class="hint">Scroll or pinch to zoom · drag to move</span>
+    <button class="ib" data-z="out" type="button" aria-label="Zoom out">${icon("zoomout")}</button>
+    <button class="ib" data-z="fit" type="button" aria-label="Fit to screen">${icon("expand")}</button>
+    <button class="ib" data-z="in" type="button" aria-label="Zoom in">${icon("zoomin")}</button>
+    <button class="ib" data-z="x" type="button" aria-label="Close">${icon("x")}</button></div>
+    <div class="zstage"><div class="zcontent"></div></div>`;
+  const stage = $(".zstage", box), content = $(".zcontent", box);
+  const node = src.cloneNode(true);
+  node.removeAttribute("id");
+  if (node.tagName === "PRE" && node.querySelector("svg")) {
+    // A rendered Mermaid chart: show the SVG at its real drawing size.
+    const svg = node.querySelector("svg"), vb = svg.viewBox && svg.viewBox.baseVal;
+    svg.removeAttribute("style");
+    if (vb && vb.width) { svg.setAttribute("width", vb.width); svg.setAttribute("height", vb.height); }
+    content.appendChild(svg);
+  } else content.appendChild(node);
+  document.body.appendChild(box);
+  document.body.classList.add("zoom-open");
+  let s = 1, x = 0, y = 0, fitS = 1;
+  const apply = () => { content.style.transform = `translate(${x}px, ${y}px) scale(${s})`; };
+  const fit = () => {
+    content.style.transform = "none";
+    const w = content.offsetWidth || 1, h = content.offsetHeight || 1;
+    fitS = Math.min((stage.clientWidth - 32) / w, (stage.clientHeight - 32) / h, 4);
+    s = fitS; x = (stage.clientWidth - w * s) / 2; y = (stage.clientHeight - h * s) / 2; apply();
+  };
+  const zoomAt = (f, cx = stage.clientWidth / 2, cy = stage.clientHeight / 2) => {
+    const ns = Math.min(Math.max(s * f, fitS * 0.5, 0.2), 12);
+    x = cx - (cx - x) * ns / s; y = cy - (cy - y) * ns / s; s = ns; apply();
+  };
+  const img = content.querySelector("img");
+  if (img && !img.complete) img.onload = fit;
+  requestAnimationFrame(fit);
+  const close = () => { box.remove(); document.body.classList.remove("zoom-open"); removeEventListener("keydown", onKey); removeEventListener("resize", fit); src.closest(".zoomable")?.querySelector(".zoombtn")?.focus(); };
+  const onKey = e => { if (e.key === "Escape") close(); else if (e.key === "+" || e.key === "=") zoomAt(1.25); else if (e.key === "-") zoomAt(0.8); else if (e.key === "0") fit(); };
+  addEventListener("keydown", onKey); addEventListener("resize", fit);
+  box.querySelectorAll("[data-z]").forEach(b => b.onclick = () => ({ in: () => zoomAt(1.25), out: () => zoomAt(0.8), fit, x: close })[b.dataset.z]());
+  stage.addEventListener("wheel", e => { e.preventDefault(); const r = stage.getBoundingClientRect(); zoomAt(e.deltaY < 0 ? 1.15 : 1 / 1.15, e.clientX - r.left, e.clientY - r.top); }, { passive: false });
+  stage.addEventListener("click", e => { if (e.target === stage && !moved) close(); });
+  // Drag to pan; two fingers to pinch-zoom.
+  const pts = new Map(); let last = null, pinch = 0, moved = false;
+  stage.addEventListener("pointerdown", e => { stage.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); moved = false; last = [e.clientX, e.clientY]; if (pts.size === 2) { const [a, b] = [...pts.values()]; pinch = Math.hypot(a[0] - b[0], a[1] - b[1]); } });
+  stage.addEventListener("pointermove", e => {
+    if (!pts.has(e.pointerId)) return;
+    pts.set(e.pointerId, [e.clientX, e.clientY]);
+    if (pts.size === 2) {
+      const [a, b] = [...pts.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]), r = stage.getBoundingClientRect();
+      if (pinch) zoomAt(d / pinch, (a[0] + b[0]) / 2 - r.left, (a[1] + b[1]) / 2 - r.top);
+      pinch = d; moved = true; return;
+    }
+    const dx = e.clientX - last[0], dy = e.clientY - last[1];
+    if (Math.abs(dx) + Math.abs(dy) > 2) moved = true;
+    x += dx; y += dy; last = [e.clientX, e.clientY]; apply();
+  });
+  const up = e => { pts.delete(e.pointerId); pinch = 0; if (pts.size === 1) last = [...pts.values()][0]; };
+  stage.addEventListener("pointerup", up); stage.addEventListener("pointercancel", up);
+  $("[data-z=x]", box).focus();
+}
 route(/^\/notes$/, () => {
   view.innerHTML = `<h1>Course notes</h1><p class="muted">From your CompTIA Security+ Notebook. One module per class day.</p>
   ${notesBanner()}${noteDays().map(([d, name]) => `<div class="card" style="margin-top:14px"><div class="between"><h2 style="margin:0">Day ${d}: ${esc(name)}</h2><a class="btn ghost" href="#/practice/day-${d}">Quiz me on Day ${d}</a></div>
@@ -527,6 +605,7 @@ route(/^\/notes\/([\w-]+)$/, id => {
   $("#noteSearch").oninput = e => drawToc(e.target.value);
   $$(".note .ci[data-i]").forEach(el => { el.innerHTML = icon(el.dataset.i); });
   tutor.bindNotes();
+  markZoomables();
   renderMermaid();
 });
 
