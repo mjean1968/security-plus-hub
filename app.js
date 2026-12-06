@@ -322,12 +322,13 @@ function navHTML(path) {
     <div class="grp">Course</div>
     <a class="${on("/notes")}" href="#/notes">${icon("book")} Notes</a>${days}
     <a class="${on("/watchlist")}" href="#/watchlist">${icon("star")} Exam Watchlist</a>
+    <a class="${on("/roadmap")}" href="#/roadmap">${icon("map")} Course roadmap</a>
     <div class="grp">Test yourself</div>
     <a class="${on("/practice")}" href="#/practice">${icon("pencil")} Practice quiz</a>
     <a class="${on("/exam")}" href="#/exam">${icon("shield")} Practice exam</a>
     <a class="${on("/results")}" href="#/results">${icon("chart")} Score reports</a>
     <div class="grp">Account</div>
-    <a class="${on("/profile")}" href="#/profile">${icon("user")} Profile</a>
+    <a class="${on("/profile") || on("/train")}" href="#/profile">${icon("user")} Operator profile</a>
     <a class="${on("/settings")}" href="#/settings">${icon("gear")} Settings</a>`;
 }
 let curDay = 1;
@@ -389,7 +390,7 @@ route(/^\/$/, () => {
       : `<p class="muted">After your first exam, the topics you miss most will show up here with links to the notes.</p>`}</div>
   </div>
 
-  <h2 style="margin:28px 0 12px">Course modules</h2>
+  <div class="between" style="margin:28px 0 12px"><h2 style="margin:0">Course modules</h2><a href="#/roadmap">Full roadmap (${ROAD_TOTAL} courses) ›</a></div>
   <div class="grid g3">${noteDays().map(([d, name]) => {
     const secs = NOTES.filter(s => s.day == d), r = secs.filter(s => passed.has(s.id)).length;
     const nq = QUESTIONS.filter(q => q.d == d).length + PBQS.filter(p => p.d == d).length;
@@ -397,7 +398,8 @@ route(/^\/$/, () => {
       <div class="muted" style="font-size:.9rem">${esc(DAY_SUMMARIES[d] || "")}</div>
       <div class="between hint" style="margin-top:12px"><span>${secs.length} sections · ${nq} questions</span><span>${r}/${secs.length} passed</span></div>
       <div class="prog"><div style="width:${r / secs.length * 100}%"></div></div></a>`;
-  }).join("")}</div>
+  }).join("")}${(() => { const nd = noteDays().length + 1, flat = ROADMAP.flatMap((t, i) => t.courses.map(c => [c[0], i])), nx = flat[nd - 1];
+    return nx ? `<a class="card module upnext" href="#/roadmap"><div class="day">Day ${nd} · up next</div><h2 style="margin:4px 0 6px">${esc(nx[0])}</h2><div class="muted" style="font-size:.9rem">${esc(ROADMAP[nx[1]].track)}. Shows up here as soon as your notes are in Notion.</div><div class="hint" style="margin-top:12px">${icon("lock")} Notes coming</div></a>` : ""; })()}</div>
 
   <div class="grid g2" style="margin-top:14px">
     <div class="card"><div class="between"><h2 style="margin:0" class="ih">${icon("star")} Exam Watchlist</h2><a href="#/watchlist">See all</a></div>
@@ -709,7 +711,7 @@ async function startPractice(pool, count, weakFirst, label, gate) {
     if (my !== pracToken || !$("#freshLoad")) return; // you went somewhere else
     if (failed) note = `${failed} question${failed === 1 ? " is a repeat" : "s are repeats"} because the AI couldn't reword ${failed === 1 ? "it" : "them"}${aiDown ? ": " + aiDown : "."}`;
   } else if (stale.length) note = `${stale.length} question${stale.length === 1 ? " is a repeat" : "s are repeats"} (AI rewording is unavailable: ${aiDown})`;
-  prac = { label, gate, i: 0, items, checked: false, note };
+  prac = { label, gate, i: 0, items, checked: false, note, before: attributes() };
   drawPractice();
 }
 
@@ -772,6 +774,7 @@ function practiceSummary() {
   }
   view.innerHTML = head + `
     <div class="card" style="margin-top:14px"><h2>Review</h2>${done.map((it, i) => reviewHTML(it, i + 1)).join("")}</div>`;
+  { const r = $("#view .card"); if (r) r.insertAdjacentHTML("beforeend", attrGainHTML(prac.before)); }
   tutor.refresh();
   const rt = $("#pRetake"); if (rt) rt.onclick = () => { location.hash = "#/practice/" + gate.id; router(); };
   window.scrollTo(0, 0);
@@ -889,6 +892,8 @@ route(/^\/profile$/, () => {
     <div style="margin-top:18px">${levelBar(p)}</div>
   </div>
 
+  <div id="opSlot" style="margin-top:14px"></div>
+
   <div class="grid g4" style="margin-top:14px">
     <div class="card tile"><div class="ticon">${icon("bolt")}</div><div class="n">${p.xp}</div><div class="l">Total XP</div></div>
     <div class="card tile"><div class="ticon">${icon("flame")}</div><div class="n">${p.st.cur}</div><div class="l">Day streak (best ${p.st.best})</div></div>
@@ -936,6 +941,7 @@ route(/^\/profile$/, () => {
   };
   const uploadTile = $("#avGrid .upload");
   uploadTile.onclick = e => { if (settings.avatarImg && e.target.id !== "avFile" && settings.avatar !== "upload") { e.preventDefault(); setSetting("avatar", "upload"); router(); } };
+  mountOperatorSection($("#opSlot"));
   const rm = $("#avRemove"); if (rm) rm.onclick = () => { settings.avatarImg = ""; setSetting("avatar", settings.avatar === "upload" ? "cat" : settings.avatar); router(); };
 });
 
@@ -1411,6 +1417,192 @@ function finishExam(reason) {
   router();
   if (attempt.scaled >= PASS) { const r = $(".report"); if (r) r.insertAdjacentHTML("beforeend", levelUpHTML(lv0)); setTimeout(celebrate, 300); }
 }
+
+// ═════════════════════════ operator: attributes, loadout, roadmap ═════════════════════════
+// Each SY0-701 domain is an attribute. It rises as you answer questions from its objectives
+// correctly (practice, section quizzes, and exams), so practice is how you "upgrade" it.
+const DOMAINS = [
+  { n: 1, key: "fund", name: "Fundamentals", full: "General Security Concepts", w: 12, ic: "shield", objs: ["1.1", "1.2", "1.3", "1.4"] },
+  { n: 2, key: "threat", name: "Threat Intel", full: "Threats, Vulnerabilities & Mitigations", w: 22, ic: "target", objs: ["2.1", "2.2", "2.3", "2.4", "2.5"] },
+  { n: 3, key: "arch", name: "Architecture", full: "Security Architecture", w: 18, ic: "layers", objs: ["3.1", "3.2", "3.3", "3.4"] },
+  { n: 4, key: "ops", name: "Operations", full: "Security Operations", w: 28, ic: "radar", objs: ["4.1", "4.2", "4.3", "4.4", "4.5", "4.6", "4.7", "4.8", "4.9"] },
+  { n: 5, key: "gov", name: "Governance", full: "Security Program Management & Oversight", w: 20, ic: "gavel", objs: ["5.1", "5.2", "5.3", "5.4", "5.5", "5.6"] },
+];
+const TIERS = [[90, "Diamond", "#7fd8ff"], [75, "Platinum", "#b9c6d6"], [60, "Gold", "#f5c542"], [40, "Silver", "#c0c4cc"], [20, "Bronze", "#cd7f45"], [0, "Iron", "#6b7079"]];
+const tierOf = v => { const t = TIERS.find(([m]) => v >= m); return { name: t[1], col: t[2] }; };
+
+function attributes() {
+  // question key → topic, for everything in both banks
+  const topicOfKey = {};
+  [...QUESTIONS, ...EXAM_QUESTIONS].forEach(q => { topicOfKey[qid(q)] = q.t; });
+  const per = {}; // objective → { n, c }
+  const add = (t, frac) => { const s = TOPIC_SECTION[t]; if (!s || !s.obj) return; const o = per[s.obj] ||= { n: 0, c: 0 }; o.n++; o.c += frac; };
+  for (const [k, v] of Object.entries(stats)) { const t = topicOfKey[k]; if (!t) continue; for (let i = 0; i < v.seen; i++) add(t, i < v.seen - v.miss ? 1 : 0); }
+  attempts().forEach(a => a.items.forEach(it => { if (it.k === "pbq") add(topicOf(it), grade(it).frac); }));
+  const covered = new Set(NOTES.filter(s => s.obj && s.topics.length).map(s => s.obj));
+  const objRating = o => { const x = per[o]; if (!x) return 0; const acc = (x.c + 1) / (x.n + 2); return Math.round(100 * acc * (1 - Math.exp(-x.n / 12))); };
+  const doms = DOMAINS.map(d => {
+    const objs = d.objs.map(o => ({ o, name: OBJECTIVES[o] || "", v: objRating(o), n: (per[o] || {}).n || 0, open: covered.has(o) }));
+    const v = Math.round(objs.reduce((a, x) => a + x.v, 0) / objs.length);
+    return { ...d, v, objs, open: objs.some(x => x.open) };
+  });
+  const ovr = Math.round(doms.reduce((a, d) => a + d.v * d.w, 0) / 100);
+  return { doms, ovr, by: Object.fromEntries(doms.map(d => [d.key, d.v])) };
+}
+
+// Cosmetic options. "need" = an attribute level that unlocks the item.
+const OP_OPTS = {
+  build: [["slim", "Slim"], ["standard", "Standard"], ["heavy", "Heavy"]],
+  skin: ["#f3d2b8", "#e5b58f", "#c68a5e", "#a8683f", "#7c4a2a", "#4e2c19"],
+  hair: [["none", "Bald"], ["buzz", "Buzz"], ["short", "Short"], ["long", "Long"], ["bun", "Bun"], ["locs", "Locs"], ["mohawk", "Mohawk"]],
+  hairColor: ["#111111", "#2b1d14", "#5a3a22", "#a8743c", "#d9b46a", "#b8b8b8", "#c2402f"],
+  beard: [["none", "None"], ["stubble", "Stubble"], ["full", "Full beard"]],
+  head: [["none", "None"], ["cap", "Cap"], ["beanie", "Beanie"], ["headset", "Comms headset", { threat: 25 }], ["helmet", "Tactical helmet", { fund: 40 }]],
+  eyes: [["none", "None"], ["glasses", "Glasses"], ["goggles", "Goggles", { arch: 20 }], ["visor", "HUD visor", { arch: 40 }], ["nvg", "Night vision", { ops: 30 }]],
+  mask: [["none", "None"], ["balaclava", "Balaclava", { threat: 40 }], ["respirator", "Respirator", { gov: 30 }]],
+  vest: [["none", "None"], ["hoodie", "Hoodie"], ["rig", "Chest rig", { fund: 20 }], ["carrier", "Plate carrier", { threat: 20 }]],
+  jacket: ["#2e3542", "#1c1f24", "#3f4a2f", "#6b5a44", "#2f4a63", "#5a2330", "#e4e4e4"],
+  vestColor: ["#4f5a3c", "#6b5a44", "#2a2d33", "#3c4f63", "#7a7f86", "#8a3a2e"],
+  pants: ["#2a2f36", "#3f4a2f", "#5c5246", "#1c1f24", "#3c4f63"],
+  accent: ["#ef2d3a", "#ff8a1f", "#f5c542", "#3ddc84", "#2bb3ff", "#8b5cf6", "#ff4fa3"],
+  aura: [["none", "None"], ["accent", "Accent glow", { ovr: 40 }], ["gold", "Gold aura", { ovr: 60 }], ["diamond", "Diamond aura", { ovr: 90 }]],
+  pose: [["ready", "Ready"], ["relaxed", "Relaxed"]],
+};
+const OP_TABS = [["Body", ["build", "skin"]], ["Hair", ["hair", "hairColor", "beard"]], ["Head", ["head", "eyes", "mask"]], ["Outfit", ["vest", "jacket", "vestColor", "pants"]], ["Gear", ["accent", "aura", "pose", "gloves", "backpack"]]];
+const OP_LABEL = { build: "Build", skin: "Skin tone", hair: "Style", hairColor: "Color", beard: "Facial hair", head: "Headgear", eyes: "Eyewear", mask: "Face cover", vest: "Vest", jacket: "Jacket", vestColor: "Gear color", pants: "Pants", accent: "Accent lights", aura: "Aura", pose: "Stance", gloves: "Gloves", backpack: "Backpack" };
+const needText = need => Object.entries(need).map(([k, v]) => `${k === "ovr" ? "Overall" : DOMAINS.find(d => d.key === k).name} ${v}`).join(", ");
+const isOpen = (need, A) => !need || Object.entries(need).every(([k, v]) => (k === "ovr" ? A.ovr : A.by[k]) >= v);
+const opCfg = () => ({ ...(settings.operator || {}) });
+
+let operatorMod = null;
+const loadOperator = () => operatorMod ||= import("./operator3d.js");
+
+function radarSVG(A) {
+  const R = 100, cx = 140, cy = 132, n = A.doms.length;
+  const pt = (i, r) => { const a = -Math.PI / 2 + i * 2 * Math.PI / n; return [cx + Math.cos(a) * r, cy + Math.sin(a) * r]; };
+  const poly = r => A.doms.map((_, i) => pt(i, r).join(",")).join(" ");
+  const val = A.doms.map((d, i) => pt(i, Math.max(4, d.v) / 100 * R).join(",")).join(" ");
+  return `<svg class="radar" viewBox="0 0 280 270" role="img" aria-label="Attribute chart">
+    ${[25, 50, 75, 100].map(p => `<polygon points="${poly(p / 100 * R)}" class="rg"/>`).join("")}
+    ${A.doms.map((_, i) => `<line x1="${cx}" y1="${cy}" x2="${pt(i, R)[0]}" y2="${pt(i, R)[1]}" class="rg"/>`).join("")}
+    <polygon points="${val}" class="rv"/>
+    ${A.doms.map((d, i) => { const [x, y] = pt(i, R + 22); return `<g transform="translate(${x - 13},${y - 13})"><circle cx="13" cy="13" r="15" class="rbg" style="stroke:${tierOf(d.v).col}"/><svg x="3" y="3" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[d.ic] || ""}</svg></g>`; }).join("")}
+  </svg>`;
+}
+
+function operatorCardHTML(A) {
+  const t = tierOf(A.ovr);
+  return `<div class="card opcard">
+    <div class="opstage"><div id="opView" class="opview"><div class="opload"><span class="spin"></span> Loading your operator…</div></div>
+      <div class="ovr" style="--tc:${t.col}"><div class="ovrn">${A.ovr}</div><div class="ovrl">OVR</div><div class="ovrt">${t.name}</div></div>
+      <div class="ophint hint">Drag to turn</div></div>
+    <div class="opstats">
+      <div class="between"><h2 style="margin:0">Attributes</h2><span class="hint">One per exam domain</span></div>
+      ${radarSVG(A)}
+      <div class="attrs">${A.doms.map(d => { const tt = tierOf(d.v); return `<div class="attr${d.open ? "" : " locked"}">
+        <div class="aic" style="color:${tt.col}">${icon(d.ic)}</div>
+        <div class="abody"><div class="between"><b>${esc(d.name)}</b><span class="aval">${d.v}<span class="faint"> · ${tt.name}</span></span></div>
+          <div class="abar"><div style="width:${d.v}%;background:${tt.col}"></div></div>
+          <div class="hint">${esc(d.full)} · ${d.w}% of the exam</div></div>
+        ${d.open ? `<a class="btn ghost sm" href="#/train/${d.key}">${icon("bolt")} Train</a>` : `<span class="tag" title="Unlocks when your notes reach this domain">${icon("lock")} Locked</span>`}</div>`; }).join("")}</div>
+    </div>
+  </div>`;
+}
+
+function loadoutHTML(A, tab) {
+  const c = { ...opCfgDefaults(), ...opCfg() };
+  const [, keys] = OP_TABS.find(([n]) => n === tab);
+  return `<div class="seg optabs">${OP_TABS.map(([n]) => `<button type="button" data-tab="${n}" aria-pressed="${n === tab}">${n}</button>`).join("")}</div>
+    ${keys.map(k => {
+      const opts = OP_OPTS[k];
+      if (!opts) return `<label class="setrow"><div>${OP_LABEL[k]}</div><input type="checkbox" switch data-op="${k}"${c[k] ? " checked" : ""}></label>`;
+      if (typeof opts[0] === "string") return `<div class="oprow"><div class="hint">${OP_LABEL[k]}</div><div class="row">${opts.map(col => `<button type="button" class="swatch" data-op="${k}" data-v="${col}" aria-pressed="${c[k] === col}" style="background:${col}" aria-label="${col}"></button>`).join("")}</div></div>`;
+      return `<div class="oprow"><div class="hint">${OP_LABEL[k]}</div><div class="row">${opts.map(([v, l, need]) => { const ok = isOpen(need, A);
+        return `<button type="button" class="chip${ok ? "" : " lockedchip"}" data-op="${k}" data-v="${v}" aria-pressed="${c[k] === v}"${ok ? "" : ` disabled title="Unlocks at ${esc(needText(need))}"`}>${ok ? "" : icon("lock") + " "}${esc(l)}${ok ? "" : `<span class="need">${esc(needText(need))}</span>`}</button>`; }).join("")}</div></div>`;
+    }).join("")}`;
+}
+let OP_DEFAULTS = null;
+const opCfgDefaults = () => OP_DEFAULTS || {};
+
+// Put the operator + attributes + loadout into the profile page.
+function mountOperatorSection(slot) {
+  const A = attributes();
+  let tab = "Body";
+  slot.innerHTML = operatorCardHTML(A) + `<div class="card" style="margin-top:14px"><div class="between"><h2 style="margin:0">Loadout</h2>
+      <div class="row"><button class="btn ghost" id="opSnap" type="button">${icon("user")} Use as profile picture</button><button class="btn ghost" id="opReset" type="button">Reset</button></div></div>
+      <p class="hint" style="margin-top:6px">Some gear is locked. Raise the attribute shown on it by practicing that domain, and it unlocks.</p>
+      <div id="opLoad"></div><p class="hint" id="opMsg"></p></div>`;
+  let viewer = null;
+  const drawLoad = () => {
+    $("#opLoad").innerHTML = loadoutHTML(A, tab);
+    $$("#opLoad [data-tab]").forEach(b => b.onclick = () => { tab = b.dataset.tab; drawLoad(); });
+    $$("#opLoad [data-op]").forEach(b => {
+      const k = b.dataset.op;
+      const apply = v => { const cfg = { ...opCfg(), [k]: v }; settings.operator = cfg; setSetting("operator", cfg); viewer && viewer.update({ ...opCfgDefaults(), ...cfg }); drawLoad(); };
+      if (b.type === "checkbox") b.onchange = () => apply(b.checked); else b.onclick = () => apply(b.dataset.v);
+    });
+  };
+  drawLoad();
+  $("#opReset").onclick = () => { setSetting("operator", {}); viewer && viewer.update(opCfgDefaults()); drawLoad(); };
+  $("#opSnap").onclick = () => {
+    if (!viewer) return;
+    const data = viewer.snapshot();
+    if (!SAFE_IMG.test(data)) { $("#opMsg").textContent = "Couldn't take the picture on this device."; return; }
+    settings.avatarImg = data; setSetting("avatar", "upload"); drawWho();
+    $("#opMsg").textContent = "Saved. Your operator is now your profile picture.";
+    const big = $(".bigav"); if (big) big.innerHTML = avatarHTML(settings, 120);
+  };
+  loadOperator().then(m => {
+    OP_DEFAULTS = m.DEFAULT_OPERATOR; drawLoad();
+    const el = $("#opView"); if (!el) return;
+    el.innerHTML = "";
+    try { viewer = m.mountOperator(el, { ...m.DEFAULT_OPERATOR, ...opCfg() }); }
+    catch { el.innerHTML = `<div class="opload">3D isn't available in this browser (WebGL is off).</div>`; }
+  }).catch(() => { const el = $("#opView"); if (el) el.innerHTML = `<div class="opload">The 3D view couldn't load. Check your connection and refresh.</div>`; });
+}
+
+// Train an attribute: a 15-question drill on that domain, weakest questions first.
+route(/^\/train\/(\w+)$/, key => {
+  const d = DOMAINS.find(x => x.key === key); if (!d) { location.hash = "#/profile"; return; }
+  const ids = NOTES.filter(s => d.objs.includes(s.obj) && s.topics.length).map(s => s.id);
+  if (!ids.length) { location.hash = "#/profile"; return; }
+  startPractice(poolFor(ids, true), 15, true, `Training · ${d.name}`);
+});
+// Attribute change shown at the end of a practice run.
+function attrGainHTML(before) {
+  if (!before) return "";
+  const A = attributes();
+  const ch = A.doms.map(d => [d, d.v - (before.by[d.key] || 0)]).filter(([, x]) => x);
+  if (!ch.length) return "";
+  return `<div class="gains">${ch.map(([d, x]) => `<span class="gain ${x > 0 ? "up" : "dn"}">${icon(d.ic)} ${esc(d.name)} ${x > 0 ? "+" : ""}${x}</span>`).join("")}<span class="hint">OVR ${A.ovr}</span></div>`;
+}
+
+// ── Course roadmap (from the Skillsoft learning path) ──
+const ROADMAP = [
+  { track: "General Security Concepts", courses: [["Security Goals & Controls", "1.1"], ["Fundamental Security Concepts", "1.2 · 1.3"], ["Practical Cryptography", "1.4"]] },
+  { track: "Threats, Vulnerabilities & Mitigations", courses: [["Threat Actors & Vectors", "2.1 · 2.2 · 2.3"], ["Survey of Malicious Activities", "2.4"], ["Mitigation Techniques", "2.5"]] },
+  { track: "Security Architecture", courses: [["Architecture & Infrastructure Concepts", "3.1"], ["Enterprise Infrastructure Security Principles", "3.2"], ["Data Protection Concepts & Strategies", "3.3"], ["Resilience & Recovery", "3.4"]] },
+  { track: "Security Operations", courses: [["Computing Resources Security Techniques", "4.1 · 4.2"], ["Vulnerability Management", "4.3"], ["Security Monitoring & Alerting", "4.4"], ["Enterprise Security Capabilities", "4.5"], ["Identity and Access Management", "4.6"], ["Automation, Orchestration, & Incident Response", "4.7 · 4.8 · 4.9"]] },
+  { track: "Security Program Management & Oversight", courses: [["Effective Security Governance", "5.1"], ["Risk Management", "5.2"], ["Security Compliance & Third-Party Risk", "5.3 · 5.4"], ["Audits, Assessments, & Awareness", "5.5 · 5.6"]] },
+];
+const ROAD_TOTAL = ROADMAP.reduce((a, t) => a + t.courses.length, 0);
+// Course k (in order) is class Day k+1 in the notebook.
+function roadStatus(day) {
+  const secs = NOTES.filter(s => s.day == day);
+  if (!secs.length) return Math.max(0, ...NOTES.map(s => +s.day)) + 1 === day ? "next" : "todo";
+  return secs.every(s => passed.has(s.id)) ? "cleared" : "notes";
+}
+route(/^\/roadmap$/, () => {
+  let day = 0;
+  const label = { cleared: "Cleared", notes: "Notes in", next: "Up next", todo: "Coming up" };
+  const done = NOTES.length ? Math.max(...NOTES.map(s => +s.day)) : 0;
+  view.innerHTML = `<h1>Course roadmap</h1><p class="muted">Your Skillsoft learning path for SY0-701: ${ROADMAP.length} tracks, ${ROAD_TOTAL} courses. Each course becomes a day in your notebook once your notes are in Notion.</p>
+  <div class="card"><div class="between"><b>${done} of ${ROAD_TOTAL} courses in your notebook</b><span class="hint">${Math.round(done / ROAD_TOTAL * 100)}%</span></div><div class="prog" style="margin-top:8px"><div style="width:${done / ROAD_TOTAL * 100}%"></div></div></div>
+  ${ROADMAP.map((t, ti) => `<div class="card road" style="margin-top:14px"><div class="row" style="gap:12px"><span class="tnum">${ti + 1}</span><div><h2 style="margin:0">${esc(t.track)}</h2><div class="hint">Domain ${ti + 1} · ${DOMAINS[ti].w}% of the exam</div></div></div>
+    <div class="list" style="margin-top:10px">${t.courses.map(([name, obj]) => { day++; const st = roadStatus(day), sec = NOTES.find(s => s.day == day);
+      const inner = `<span class="row" style="gap:10px"><span class="rdot ${st}">${icon(st === "cleared" ? "check" : st === "next" ? "play" : st === "notes" ? "book" : "lock")}</span><span>${esc(name)} <span class="faint">· Day ${day} · Obj ${obj}</span></span></span><span class="tag ${st === "cleared" ? "good" : ""}">${label[st]}</span>`;
+      return sec ? `<a class="li" href="#/notes/${sec.id}">${inner}</a>` : `<div class="li">${inner}</div>`; }).join("")}</div></div>`).join("")}`;
+});
 
 // ═════════════════════════ AI tutor (audio class + chat) ═════════════════════════
 const tutor = makeTutor({

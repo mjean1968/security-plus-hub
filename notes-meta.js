@@ -53,6 +53,15 @@ const SECTION_MAP = {
   "4:10": ["d4-mobile", ["Mobile Devices"], "2.3"],
   "4:11": ["d4-othervulns", ["Zero-Day & Crypto Vulns"], "2.3"],
   "4:fixes": ["d4-fixes", [], ""],
+
+  "5:1": ["d5-malware", ["Malware Types", "Trojans, RATs & Keyloggers"], "2.4"],
+  "5:2": ["d5-physical", ["Physical Attacks"], "2.4"],
+  "5:3": ["d5-network", ["DoS & DDoS", "DNS Attacks", "On-Path & Wireless"], "2.4"],
+  "5:4": ["d5-appattacks", ["Application Attacks", "Replay Attacks"], "2.4"],
+  "5:5": ["d5-cryptoattacks", ["Crypto Attacks"], "2.4"],
+  "5:6": ["d5-password", ["Password Attacks"], "2.4"],
+  "5:7": ["d5-iocs", ["Indicators of Compromise"], "2.4"],
+  "5:fixes": ["d5-fixes", [], ""],
 };
 
 // SY0-701 objectives used on the score report.
@@ -64,6 +73,7 @@ const OBJECTIVES = {
   "2.1": "Compare and contrast common threat actors and motivations",
   "2.2": "Explain common threat vectors and attack surfaces",
   "2.3": "Explain various types of vulnerabilities",
+  "2.4": "Given a scenario, analyze indicators of malicious activity",
   "4.6": "Given a scenario, implement and maintain identity and access management",
 };
 

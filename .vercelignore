@@ -3,3 +3,4 @@ supabase/
 .idea/
 .claude/
 .env.local
+src/
