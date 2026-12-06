@@ -34,6 +34,13 @@ function streaks() {
 const PASS = 750, MAX_STRIKES = 3, PBQ_PTS = 3;
 const EXAMS = { 50: { min: 60, pbq: 3 }, 85: { min: 90, pbq: 4 }, 100: { min: 90, pbq: 5 } };
 
+// The main bank (bank*.js). On topics that have a notes section, questions alternate between that
+// section's quiz and the exams; on topics whose notes aren't in yet, they're exam-only.
+if (typeof BANK !== "undefined" && !BANK.merged) {
+  BANK.merged = true;
+  const secTopics = new Set(Object.values(SECTION_MAP).flatMap(m => m[1])), n = {};
+  BANK.forEach(q => { const i = n[q.t] = (n[q.t] || 0) + 1; (secTopics.has(q.t) && i % 2 ? QUESTIONS : EXAM_QUESTIONS).push(q); });
+}
 const SECTION = Object.fromEntries(NOTES.map(s => [s.id, s]));
 const TOPIC_SECTION = {};
 NOTES.forEach(s => s.topics.forEach(t => TOPIC_SECTION[t] = s));
@@ -57,7 +64,9 @@ const hasQuiz = s => s.topics.length > 0;
 const secPool = s => [...QUESTIONS.filter(q => s.topics.includes(q.t)), ...PBQS.filter(p => s.topics.includes(p.t))];
 const quizSize = s => Math.min(QUIZ_MAX, secPool(s).length);
 const frontier = () => { const i = NOTES.findIndex(s => !passed.has(s.id)); return i < 0 ? NOTES.length : i; };
-const isUnlocked = s => NOTES.indexOf(s) <= frontier();
+// Track gate: sections in track N+1 stay locked until the Track N exam is passed (see the roadmap below).
+const trackGate = s => { const ti = trackOfDay(s.day); return ti <= 0 || examPassed("t" + ti); };
+const isUnlocked = s => passed.has(s.id) || (NOTES.indexOf(s) <= frontier() && trackGate(s));
 
 // theme
 // ── settings & device features ──
@@ -323,6 +332,7 @@ function navHTML(path) {
     <a class="${on("/notes")}" href="#/notes">${icon("book")} Notes</a>${days}
     <a class="${on("/watchlist")}" href="#/watchlist">${icon("star")} Exam Watchlist</a>
     <a class="${on("/roadmap")}" href="#/roadmap">${icon("map")} Course roadmap</a>
+    <a class="${on("/grades")}" href="#/grades">${icon("receipt")} My grades</a>
     <div class="grp">Test yourself</div>
     <a class="${on("/practice")}" href="#/practice">${icon("pencil")} Practice quiz</a>
     <a class="${on("/exam")}" href="#/exam">${icon("shield")} Practice exam</a>
@@ -376,6 +386,7 @@ route(/^\/$/, () => {
     <div style="position:relative;margin-top:16px">${levelBar(pr)}</div>
   </div>
 
+  ${reportCardHTML()}
   <div class="grid g4">
     <div class="card tile"><div class="n">${at.length}</div><div class="l">Practice exams taken</div></div>
     <div class="card tile"><div class="n">${best ?? "—"}</div><div class="l">Best score${best != null ? (best >= PASS ? " · passing" : " · below 750") : ""}</div></div>
@@ -446,7 +457,33 @@ let mermaidLoading = null;
 function renderMermaid() {
   if (!document.querySelector(".note pre.mermaid")) return;
   mermaidLoading ||= import("https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.esm.min.mjs").then(m => { m.default.initialize({ startOnLoad: false, theme: document.documentElement.classList.contains("light") ? "default" : "dark" }); return m.default; });
-  mermaidLoading.then(m => m.run({ querySelector: ".note pre.mermaid" })).catch(() => {});
+  mermaidLoading.then(m => m.run({ querySelector: ".note pre.mermaid" })).then(addDiagramIcons).catch(() => {});
+}
+// Picture icons on diagram boxes: each node and sequence actor gets an icon badge picked from its label.
+const DIAGRAM_ICONS = [
+  [/attack|threat|malware|virus|worm|ransom|exploit|hack|adversar|actor/i, "bug"], [/user|employee|people|staff|team|human|client|alice|bob/i, "users"],
+  [/server|host|web ?app|application|service|api/i, "server"], [/cloud|saas|iaas|paas|aws|azure/i, "cloud"], [/laptop|endpoint|device|workstation|pc|mobile|phone/i, "laptop"],
+  [/internet|network|dns|router|vpn|wan|lan|traffic|packet/i, "globe"], [/data|database|db|storage|backup|log/i, "database"], [/wi-?fi|wireless|access point/i, "wifi"],
+  [/firewall|protect|defen|control|secur|shield|waf|ids|ips/i, "shield"], [/key|encrypt|crypt|cipher|hash|sign|cert|pki|ca/i, "key"],
+  [/lock|auth|login|password|mfa|identity|access/i, "lock"], [/alert|incident|detect|monitor|siem|warn/i, "alert"], [/policy|document|report|plan|procedure|audit|compliance/i, "doc"],
+  [/risk|vulnerab|weak|gap/i, "target"], [/time|schedule|rto|rpo/i, "timer"], [/mail|email|phish/i, "mail"], [/yes|approve|pass|success|allow/i, "check"], [/no|deny|block|fail|reject/i, "ban"],
+];
+function addDiagramIcons() {
+  $$(".note pre.mermaid svg").forEach(svg => {
+    if (svg.dataset.icons) return; svg.dataset.icons = "1";
+    const NS = "http://www.w3.org/2000/svg";
+    const targets = [...svg.querySelectorAll("g.node"), ...svg.querySelectorAll("rect.actor")];
+    targets.forEach(el => {
+      const label = (el.tagName === "rect" ? (el.parentNode.querySelector("text") || {}).textContent : el.textContent) || "";
+      const hit = DIAGRAM_ICONS.find(([re]) => re.test(label)); if (!hit) return;
+      let bb; try { bb = el.getBBox(); } catch { return; } if (!bb || !bb.width) return;
+      const host = el.tagName === "rect" ? el.parentNode : el, r = 11;
+      const g = document.createElementNS(NS, "g"); g.setAttribute("class", "dgicon");
+      g.setAttribute("transform", `translate(${bb.x - r * .8},${bb.y - r * .8})`);
+      g.innerHTML = `<circle cx="${r}" cy="${r}" r="${r}" style="fill:#ef2d3a;stroke:rgba(0,0,0,.35);stroke-width:2"/><svg x="${r - 7.5}" y="${r - 7.5}" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#fff" style="fill:none;stroke:#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[hit[1]]}</svg>`;
+      host.appendChild(g);
+    });
+  });
 }
 
 // ───── Enlarge any diagram: Mermaid charts, text diagrams, and images open full screen with zoom + pan.
@@ -541,6 +578,13 @@ route(/^\/notes\/([\w-]+)$/, id => {
   const tabs = `<div class="faint" style="font-size:.85rem"><a href="#/notes">Notes</a> › Day ${s.day}: ${esc(DAYS[s.day])}</div>
   <div class="tabs">${noteDays().map(([d, n]) => `<a class="${+d === s.day ? "on" : ""}" href="#/notes/${NOTES.find(x => x.day == d).id}">Day ${d} · ${esc(n)}</a>`).join("")}</div>`;
 
+  if (!isUnlocked(s) && !trackGate(s)) {
+    const ti = trackOfDay(s.day);
+    view.innerHTML = tabs + `<div class="card lockpage"><div class="bigic">${icon("lock")}</div><h1>${esc(s.title)}</h1>
+      <p class="muted">This is part of <b>Track ${ti + 1}: ${esc(ROADMAP[ti].track)}</b>. Like a class, you move on to the next track only after you pass the <b>Track ${ti} exam</b> (750 or higher).</p>
+      <div class="row" style="justify-content:center"><a class="btn" href="#/exam/track/t${ti}">Go to the Track ${ti} exam ›</a><a class="btn ghost" href="#/grades">My grades</a></div></div>`;
+    return;
+  }
   if (!isUnlocked(s)) {
     const need = NOTES[frontier()];
     view.innerHTML = tabs + `<div class="card lockpage"><div class="bigic">${icon("lock")}</div><h1>${esc(s.title)}</h1>
@@ -657,6 +701,13 @@ route(/^\/practice\/([\w-]+)$/, key => {
   if (key === "watchlist") { ids = NOTES.filter(s => s.w).map(s => s.id); label = "Exam Watchlist"; }
   else if (key.startsWith("day-")) { const d = +key.slice(4); ids = NOTES.filter(s => s.day === d).map(s => s.id); label = `Day ${d}: ${DAYS[d]}`; }
   else if (key === "missed" && prac && prac.missed) { return startPractice(prac.missed, "All", false, "Retry missed"); }
+  else if (key === "weak") {
+    const weak = new Set(topicAccuracy().filter(t => t.seen >= 3 && t.acc < .8).map(t => t.t));
+    const maxDay = Math.max(0, ...NOTES.map(s => +s.day));
+    const pool = QUESTIONS.filter(q => weak.has(q.t) && +q.d <= maxDay).map(q => [q, false]);
+    if (!pool.length) { location.hash = "#/grades"; return; }
+    return startPractice(pool, 15, true, "Weak spots drill");
+  }
   else if (SECTION[key]) {
     const sec = SECTION[key];
     if (!isUnlocked(sec) || !hasQuiz(sec)) { location.hash = "#/notes/" + key; return; }
@@ -698,7 +749,7 @@ async function startPractice(pool, count, weakFirst, label, gate) {
   let list = shuffle(pool);
   const wasSeen = ([q, p]) => !p && seen.has(statKey(q)) ? 1 : 0;
   if (weakFirst) { const r = ([q, p]) => { if (p) return .5; const s = stats[statKey(q)]; return s ? (s.miss + 1) / (s.seen + 2) : .5; }; list.sort((a, b) => r(b) - r(a)); }
-  else list.sort((a, b) => wasSeen(a) - wasSeen(b)); // questions you haven't seen come first
+  else { const bk = ([q, p]) => !p && q.b ? 0 : 1; list.sort((a, b) => wasSeen(a) - wasSeen(b) || bk(a) - bk(b)); } // unseen first, main bank first
   if (count !== "All") list = list.slice(0, count);
   list.sort((a, b) => b[1] - a[1]); // PBQs first
   const items = list.map(([x, p]) => newItem(x, p));
@@ -793,7 +844,7 @@ document.addEventListener("keydown", e => {
 route(/^\/results$/, () => {
   const at = attempts();
   view.innerHTML = `<h1>Score reports</h1><p class="muted">Every practice exam you've finished, newest first. Saved in this browser.</p>
-  <div class="card">${at.length ? `<table class="plain"><tr><th>Date</th><th>Exam</th><th>Result</th><th class="num">Score</th><th></th></tr>${at.map(a => `<tr><td>${fmtDate(a.date)}</td><td>${a.len} questions${a.endReason !== "submitted" ? ` <span class="tag ${a.endReason === "terminated" ? "bad" : ""}">${a.endReason === "terminated" ? "Ended by proctor" : "Time expired"}</span>` : ""}</td><td>${a.scaled >= PASS ? `<span class="ok">${icon("check")} Pass</span>` : `<span class="no">${icon("x")} Fail</span>`}</td><td class="num"><b>${a.scaled}</b></td><td class="num"><a href="#/results/${a.id}">View report ›</a></td></tr>`).join("")}</table>`
+  <div class="card">${at.length ? `<table class="plain"><tr><th>Date</th><th>Exam</th><th>Result</th><th class="num">Score</th><th></th></tr>${at.map(a => `<tr><td>${fmtDate(a.date)}</td><td>${a.kind ? `<b>${esc(examKind(a.kind))}</b> · ` : ""}${a.len} questions${a.endReason !== "submitted" ? ` <span class="tag ${a.endReason === "terminated" ? "bad" : ""}">${a.endReason === "terminated" ? "Ended by proctor" : "Time expired"}</span>` : ""}</td><td>${a.scaled >= PASS ? `<span class="ok">${icon("check")} Pass</span>` : `<span class="no">${icon("x")} Fail</span>`}</td><td class="num"><b>${a.scaled}</b></td><td class="num"><a href="#/results/${a.id}">View report ›</a></td></tr>`).join("")}</table>`
     : `<p class="muted">No exams yet.</p><a class="btn" href="#/exam">Take a practice exam</a>`}</div>`;
 });
 
@@ -802,7 +853,7 @@ route(/^\/results\/(\w+)$/, id => {
   const pass = a.scaled >= PASS;
   // objectives missed (CompTIA reports list the objectives where you missed questions)
   const obj = {};
-  a.items.forEach(it => { const s = TOPIC_SECTION[topicOf(it)]; const o = s && s.obj || "—"; const g = grade(it); (obj[o] ||= { r: 0, n: 0 }); obj[o].n += g.max; obj[o].r += g.pts; });
+  a.items.forEach(it => { const s = TOPIC_SECTION[topicOf(it)]; const o = s && s.obj || (it.q && it.q.obj) || "—"; const g = grade(it); (obj[o] ||= { r: 0, n: 0 }); obj[o].n += g.max; obj[o].r += g.pts; });
   const missedObj = Object.entries(obj).filter(([, v]) => v.r < v.n).sort();
   const tp = {};
   a.items.forEach(it => { const t = topicOf(it); const g = grade(it); (tp[t] ||= { r: 0, n: 0, d: dayOf(it) }); tp[t].r += g.frac; tp[t].n++; });
@@ -814,7 +865,7 @@ route(/^\/results\/(\w+)$/, id => {
   view.innerHTML = `
   <div class="between noprint"><a href="#/results">‹ All score reports</a><button class="btn ghost" id="printBtn">Print / save PDF</button></div>
   <div class="card report" style="margin-top:12px">
-    <div class="faint" style="font-size:.8rem;letter-spacing:.08em;text-transform:uppercase">Score report · practice exam</div>
+    <div class="faint" style="font-size:.8rem;letter-spacing:.08em;text-transform:uppercase">Score report · ${a.kind ? esc(examKind(a.kind)) : "practice exam"}</div>
     <h1 style="margin-top:4px">CompTIA Security+ (SY0-701)</h1>
     <div class="muted">${fmtDate(a.date)} · ${a.len} questions · ${a.minutes} min allowed · time used ${fmtTime(a.usedSec)}</div>
     <div class="grid g3" style="margin-top:20px;align-items:center">
@@ -824,6 +875,7 @@ route(/^\/results\/(\w+)$/, id => {
     </div>
     <div class="scale"><div class="fill" style="width:${(a.scaled - 100) / 8}%"></div>
       <div class="mk" style="left:${(PASS - 100) / 8}%"><b>750</b></div><span class="ends" style="left:0">100</span><span class="ends" style="right:0">900</span></div>
+    ${a.kind ? gatedResultHTML(a) : ""}
     ${a.endReason === "terminated" ? `<div class="callout warn">${icon("stop")} <b>Exam ended by the proctor</b> after ${MAX_STRIKES} integrity violations. Unanswered questions were scored as incorrect.</div>` : a.endReason === "time" ? `<div class="callout tip">${icon("timer")} <b>Time expired.</b> Unanswered questions were scored as incorrect.</div>` : ""}
     <p class="hint">Scored like CompTIA's 100–900 scale: multiple choice = 1 point (a "choose two" needs both right), PBQs = ${PBQ_PTS} points with partial credit. CompTIA doesn't publish its exact scaling, so treat this as an estimate. Here, 750 ≈ ${Math.round((PASS - 100) / 8)}% of points.</p>
   </div>
@@ -1032,12 +1084,15 @@ route(/^\/exam$/, () => {
   <div class="row" style="margin-top:16px"><button class="btn" id="toCheck">Continue to system check ›</button></div>`;
   const pick = n => { len = +n; $$("#lenPick .module").forEach(b => b.style.borderColor = b.dataset.n == n ? "var(--red)" : ""); };
   $$("#lenPick .module").forEach(b => b.onclick = () => pick(b.dataset.n)); pick(85);
-  $("#toCheck").onclick = () => { sessionStorage.setItem("secplus-len", len); location.hash = "#/exam/check"; };
+  $("#toCheck").onclick = () => { sessionStorage.setItem("secplus-len", len); sessionStorage.removeItem("secplus-kind"); location.hash = "#/exam/check"; };
 });
 
 route(/^\/exam\/check$/, () => {
-  const len = +sessionStorage.getItem("secplus-len") || 85, cfg = EXAMS[len] || EXAMS[85];
-  view.innerHTML = `<h1>System check</h1><p class="muted">${len}-question exam · ${cfg.min} minutes. Every check must pass before you can start.</p>
+  if (!sessionStorage.getItem("secplus-len") && !sessionStorage.getItem("secplus-kind")) { location.hash = "#/exam"; return; }
+  const kind = sessionStorage.getItem("secplus-kind") || "", gated = kind && gatedOpen(kind);
+  if (kind && !gated) { location.hash = "#/grades"; return; }
+  const len = gated ? gatedCfg(kind).q : +sessionStorage.getItem("secplus-len") || 85, cfg = gated ? gatedCfg(kind) : EXAMS[len] || EXAMS[85];
+  view.innerHTML = `<h1>System check</h1><p class="muted">${gated ? esc(examKind(kind)) + " · " : ""}${len}-question exam · ${cfg.min} minutes. Every check must pass before you can start.</p>
   <div class="syscheck">
     <div><div class="cam"><video id="ckVid" autoplay muted playsinline></video><div class="ph" id="ckPh">Camera preview shows here</div></div>
       <div class="hint" style="margin-top:10px">Microphone level. Say something to test it.</div><div class="lvl"><div id="ckLvl"></div></div>
@@ -1053,7 +1108,7 @@ route(/^\/exam\/check$/, () => {
   // Write the exam while you do the system check.
   const my = ++pracToken;
   const prep = (d, n) => { const el = $("#ckPrep"); if (el) el.innerHTML = `<span class="spin"></span><div><b>Writing your exam</b><div class="hint">${n ? `Fresh and reworded questions from the AI: ${d} of ${n} batches ready.` : "Picking questions…"} New questions every time, none copied from your section quizzes.</div><div class="prog" style="margin-top:6px"><div style="width:${n ? d / n * 100 : 5}%"></div></div></div>`; };
-  buildExam(len, prep).then(b => {
+  (gated ? buildGatedExam(kind, prep) : buildExam(len, prep)).then(b => {
     if (my !== pracToken || !$("#ckPrep")) return;
     st.built = b;
     const ai = b.items.filter(i => i.k === "mcq" && i.q.ai).length;
@@ -1088,7 +1143,7 @@ route(/^\/exam\/check$/, () => {
     }
     drawList();
   };
-  $("#ckStart").onclick = () => { const m = checkMedia; checkMedia = null; startExam(len, m, st.built.items); };
+  $("#ckStart").onclick = () => { const m = checkMedia; checkMedia = null; startExam(len, m, st.built.items, gated ? { min: cfg.min, kind } : {}); };
   drawList();
 });
 
@@ -1128,9 +1183,10 @@ async function buildExam(len, onProgress) {
   for (let r = 0; pbqs.length < cfg.pbq && r < 20; r++) for (const d of dayKeys) if (pbqs.length < cfg.pbq && byDay[d][r]) pbqs.push(byDay[d][r]);
 
   const need = len - pbqs.length;
-  const topics = [...new Set([...QUESTIONS, ...EXAM_QUESTIONS].map(q => q.t))];
-  // 1. unseen exam-only questions, spread across topics
-  const byTopic = {}; shuffle(EXAM_QUESTIONS.filter(q => !seen.has(qid(q)))).forEach(q => (byTopic[q.t] ||= []).push(q));
+  const maxDay = Math.max(0, ...NOTES.map(s => +s.day)), avail = q => +q.d <= maxDay;
+  const topics = [...new Set([...QUESTIONS, ...EXAM_QUESTIONS].filter(avail).map(q => q.t))];
+  // 1. unseen exam-only questions (main bank first), spread across topics
+  const byTopic = {}; shuffle(EXAM_QUESTIONS.filter(q => avail(q) && !seen.has(qid(q)))).sort((a, b) => (b.b ? 1 : 0) - (a.b ? 1 : 0)).forEach(q => (byTopic[q.t] ||= []).push(q));
   const nReword = aiDown ? 0 : Math.round(need * 0.3);
   const fresh = [];
   for (let r = 0; fresh.length < need - nReword; r++) {
@@ -1140,7 +1196,7 @@ async function buildExam(len, onProgress) {
   }
   // 2. quiz questions to reword: missed ones first, then ones you've seen, then the rest
   const missRate = q => { const st = stats[qid(q)]; return st ? (st.miss + 1) / (st.seen + 2) + (seen.has(qid(q)) ? 1 : 0) : seen.has(qid(q)) ? 1 : 0; };
-  const toReword = shuffle(QUESTIONS).sort((a, b) => missRate(b) - missRate(a)).slice(0, nReword);
+  const toReword = shuffle(QUESTIONS.filter(avail)).sort((a, b) => missRate(b) - missRate(a)).slice(0, nReword);
   // 3. new questions for the remaining slots, topics with the fewest picks first
   const nNew = aiDown ? 0 : need - fresh.length - toReword.length;
   const count = {}; [...fresh, ...toReword].forEach(q => count[q.t] = (count[q.t] || 0) + 1);
@@ -1170,7 +1226,7 @@ async function buildExam(len, onProgress) {
   // If the AI came up short, fill with exam-only questions you've seen least, then quiz questions.
   const used = new Set(items.map(it => statKey(it.q)));
   const seenCount = q => (stats[qid(q)] || {}).seen || 0;
-  const backup = [...shuffle(EXAM_QUESTIONS).sort((a, b) => seenCount(a) - seenCount(b)), ...shuffle(QUESTIONS).sort((a, b) => seenCount(a) - seenCount(b))].filter(q => !used.has(qid(q)));
+  const backup = [...shuffle(EXAM_QUESTIONS.filter(avail)).sort((a, b) => seenCount(a) - seenCount(b)), ...shuffle(QUESTIONS.filter(avail)).sort((a, b) => seenCount(a) - seenCount(b))].filter(q => !used.has(qid(q)));
   const repeats = Math.max(0, need - items.length);
   backup.slice(0, repeats).forEach(q => items.push(newItem(q, false)));
   return { items: [...pbqs.map(p => newItem(p, true)), ...shuffle(items).slice(0, need)], repeats, failedReword };
@@ -1185,10 +1241,10 @@ let lastViolation = 0, graceUntil = 0, dark = 0, loud = 0, lastNoise = 0, lockKi
 function activeExam() { if (!EX) EX = load(K.active, null); return EX; }
 const persist = () => { if (EX) save(K.active, EX); };
 
-function startExam(len, stream, items) {
-  const now = Date.now(), cfg = EXAMS[len];
+function startExam(len, stream, items, opt = {}) {
+  const now = Date.now(), min = opt.min || (EXAMS[len] || EXAMS[85]).min;
   tutor.stopAll();
-  EX = { id: now.toString(36), len: items.length, minutes: cfg.min, start: now, endsAt: now + cfg.min * 60000, i: 0, items, log: [], strikes: 0 };
+  EX = { id: now.toString(36), len: items.length, minutes: min, start: now, endsAt: now + min * 60000, i: 0, items, log: [], strikes: 0, ...(opt.kind ? { kind: opt.kind } : {}) };
   persist();
   media = stream;
   enterFullscreen();
@@ -1404,7 +1460,7 @@ function finishExam(reason) {
   const end = Math.min(Date.now(), EX.endsAt);
   const attempt = {
     id: EX.id, date: EX.start, start: EX.start, len: EX.len, minutes: EX.minutes, usedSec: (end - EX.start) / 1000,
-    endReason: reason, scaled: Math.round(100 + 800 * pts / max), pts, max, items: EX.items, log: EX.log,
+    endReason: reason, scaled: Math.round(100 + 800 * pts / max), pts, max, items: EX.items, log: EX.log, ...(EX.kind ? { kind: EX.kind } : {}),
   };
   const lv0 = progress().lv;
   let list = [attempt, ...attempts()].slice(0, 25);
@@ -1433,11 +1489,11 @@ const tierOf = v => { const t = TIERS.find(([m]) => v >= m); return { name: t[1]
 
 function attributes() {
   // question key → topic, for everything in both banks
-  const topicOfKey = {};
-  [...QUESTIONS, ...EXAM_QUESTIONS].forEach(q => { topicOfKey[qid(q)] = q.t; });
+  const qOfKey = {};
+  [...QUESTIONS, ...EXAM_QUESTIONS].forEach(q => { qOfKey[qid(q)] = q; });
   const per = {}; // objective → { n, c }
-  const add = (t, frac) => { const s = TOPIC_SECTION[t]; if (!s || !s.obj) return; const o = per[s.obj] ||= { n: 0, c: 0 }; o.n++; o.c += frac; };
-  for (const [k, v] of Object.entries(stats)) { const t = topicOfKey[k]; if (!t) continue; for (let i = 0; i < v.seen; i++) add(t, i < v.seen - v.miss ? 1 : 0); }
+  const add = (t, frac, own) => { const s = TOPIC_SECTION[t], ob = (s && s.obj) || own; if (!ob) return; const o = per[ob] ||= { n: 0, c: 0 }; o.n++; o.c += frac; };
+  for (const [k, v] of Object.entries(stats)) { const q = qOfKey[k]; if (!q) continue; for (let i = 0; i < v.seen; i++) add(q.t, i < v.seen - v.miss ? 1 : 0, q.obj); }
   attempts().forEach(a => a.items.forEach(it => { if (it.k === "pbq") add(topicOf(it), grade(it).frac); }));
   const covered = new Set(NOTES.filter(s => s.obj && s.topics.length).map(s => s.obj));
   const objRating = o => { const x = per[o]; if (!x) return 0; const acc = (x.c + 1) / (x.n + 2); return Math.round(100 * acc * (1 - Math.exp(-x.n / 12))); };
@@ -1451,25 +1507,36 @@ function attributes() {
 }
 
 // Cosmetic options. "need" = an attribute level that unlocks the item.
+// Character creator options (models in /models, built by operator3d.js).
+// Swatch rows are plain color lists; chip rows are [value, label, need]. "need" = an attribute level that unlocks it.
 const OP_OPTS = {
-  build: [["slim", "Slim"], ["standard", "Standard"], ["heavy", "Heavy"]],
-  skin: ["#f3d2b8", "#e5b58f", "#c68a5e", "#a8683f", "#7c4a2a", "#4e2c19"],
-  hair: [["none", "Bald"], ["buzz", "Buzz"], ["short", "Short"], ["long", "Long"], ["bun", "Bun"], ["locs", "Locs"], ["mohawk", "Mohawk"]],
-  hairColor: ["#111111", "#2b1d14", "#5a3a22", "#a8743c", "#d9b46a", "#b8b8b8", "#c2402f"],
-  beard: [["none", "None"], ["stubble", "Stubble"], ["full", "Full beard"]],
-  head: [["none", "None"], ["cap", "Cap"], ["beanie", "Beanie"], ["headset", "Comms headset", { threat: 25 }], ["helmet", "Tactical helmet", { fund: 40 }]],
-  eyes: [["none", "None"], ["glasses", "Glasses"], ["goggles", "Goggles", { arch: 20 }], ["visor", "HUD visor", { arch: 40 }], ["nvg", "Night vision", { ops: 30 }]],
-  mask: [["none", "None"], ["balaclava", "Balaclava", { threat: 40 }], ["respirator", "Respirator", { gov: 30 }]],
-  vest: [["none", "None"], ["hoodie", "Hoodie"], ["rig", "Chest rig", { fund: 20 }], ["carrier", "Plate carrier", { threat: 20 }]],
-  jacket: ["#2e3542", "#1c1f24", "#3f4a2f", "#6b5a44", "#2f4a63", "#5a2330", "#e4e4e4"],
+  species: [["human", "Human"], ["elf", "Elf"], ["orc", "Orc"], ["robot", "Robot"]],
+  body: [["m", "Male"], ["f", "Female"]],
+  height: [["0.92", "Short"], ["1", "Average"], ["1.07", "Tall"]],
+  skin: ["#f3d2b8", "#e5b58f", "#c99b78", "#a8683f", "#7c4a2a", "#4e2c19", "#ffffff", "#9fc27a", "#8fb2e0", "#b28be0"],
+  eyes: ["#4a2f1d", "#2d6a8f", "#3f7a3a", "#7a7a7a", "#c9a227", "#9b1c2e"],
+  beard: [["none", "None"], ["full", "Full beard"]],
+  hair: [["none", "Bald"], ["buzzed", "Buzz cut"], ["parted", "Side part"], ["long", "Long"], ["buns", "Space buns"], ["locs", "Long locs"], ["locs_short", "Short locs"], ["locs_up", "Locs up"], ["afro", "Afro"], ["native", "Elf/Orc style"]],
+  hairColor: ["#0d0d0d", "#24180f", "#4a2d18", "#8a5a2b", "#d9b46a", "#b8b8b8", "#c2402f", "#3b6fd6", "#d14fa8"],
+  top: [["none", "None"], ["tank", "Tank top"], ["tee", "T-shirt"], ["long", "Long sleeve"], ["jacket", "Jacket"]],
+  topColor: ["#2e3542", "#1c1f24", "#3f4a2f", "#6b5a44", "#2f4a63", "#5a2330", "#e4e4e4", "#ef2d3a"],
+  pants: [["none", "None"], ["shorts", "Shorts"], ["pants", "Pants"]],
+  pantsColor: ["#2a2f36", "#3f4a2f", "#5c5246", "#1c1f24", "#3c4f63", "#c8b89a"],
+  shoes: ["#1b1d21", "#5c4632", "#e8e8e8", "#7a1f25"],
+  vest: [["none", "None"], ["rig", "Chest rig", { fund: 20 }], ["carrier", "Plate carrier", { threat: 20 }]],
   vestColor: ["#4f5a3c", "#6b5a44", "#2a2d33", "#3c4f63", "#7a7f86", "#8a3a2e"],
-  pants: ["#2a2f36", "#3f4a2f", "#5c5246", "#1c1f24", "#3c4f63"],
+  head: [["none", "None"], ["beanie", "Beanie"], ["hood", "Hood"], ["helmet", "Tactical helmet", { fund: 40 }]],
+  headColor: ["#2a2d33", "#4f5a3c", "#6b5a44", "#7a1f25", "#e4e4e4"],
+  eyewear: [["none", "None"], ["glasses", "Glasses"], ["shades", "Shades", { threat: 25 }], ["visor", "HUD visor", { arch: 40 }]],
   accent: ["#ef2d3a", "#ff8a1f", "#f5c542", "#3ddc84", "#2bb3ff", "#8b5cf6", "#ff4fa3"],
   aura: [["none", "None"], ["accent", "Accent glow", { ovr: 40 }], ["gold", "Gold aura", { ovr: 60 }], ["diamond", "Diamond aura", { ovr: 90 }]],
-  pose: [["ready", "Ready"], ["relaxed", "Relaxed"]],
+  pose: [["idle", "Idle"], ["talk", "Talking"], ["pistol", "Sidearm ready", { ops: 30 }], ["sword", "Blade stance", { threat: 30 }], ["crouch", "Crouch"], ["sit", "Sit"], ["dance", "Dance"], ["spell", "Casting", { ovr: 50 }]],
 };
-const OP_TABS = [["Body", ["build", "skin"]], ["Hair", ["hair", "hairColor", "beard"]], ["Head", ["head", "eyes", "mask"]], ["Outfit", ["vest", "jacket", "vestColor", "pants"]], ["Gear", ["accent", "aura", "pose", "gloves", "backpack"]]];
-const OP_LABEL = { build: "Build", skin: "Skin tone", hair: "Style", hairColor: "Color", beard: "Facial hair", head: "Headgear", eyes: "Eyewear", mask: "Face cover", vest: "Vest", jacket: "Jacket", vestColor: "Gear color", pants: "Pants", accent: "Accent lights", aura: "Aura", pose: "Stance", gloves: "Gloves", backpack: "Backpack" };
+const OP_TABS = [["Character", ["species", "body", "height"]], ["Face", ["skin", "eyes", "brows", "beard"]], ["Hair", ["hair", "hairColor"]],
+  ["Outfit", ["top", "topColor", "pants", "pantsColor", "shoes", "gloves"]], ["Gear", ["vest", "vestColor", "head", "headColor", "eyewear"]], ["Style", ["pose", "accent", "aura"]]];
+const OP_LABEL = { species: "Species", body: "Body", height: "Height", skin: "Skin (white = the model's natural color)", eyes: "Eye color", brows: "Eyebrows", beard: "Facial hair", hair: "Style",
+  hairColor: "Color", top: "Top", topColor: "Top color", pants: "Bottoms", pantsColor: "Bottoms color", shoes: "Shoes", gloves: "Gloves", vest: "Vest", vestColor: "Vest color",
+  head: "Headgear", headColor: "Headgear color", eyewear: "Eyewear", accent: "Accent lights", aura: "Aura", pose: "Pose" };
 const needText = need => Object.entries(need).map(([k, v]) => `${k === "ovr" ? "Overall" : DOMAINS.find(d => d.key === k).name} ${v}`).join(", ");
 const isOpen = (need, A) => !need || Object.entries(need).every(([k, v]) => (k === "ovr" ? A.ovr : A.by[k]) >= v);
 const opCfg = () => ({ ...(settings.operator || {}) });
@@ -1495,7 +1562,7 @@ function operatorCardHTML(A) {
   return `<div class="card opcard">
     <div class="opstage"><div id="opView" class="opview"><div class="opload"><span class="spin"></span> Loading your operator…</div></div>
       <div class="ovr" style="--tc:${t.col}"><div class="ovrn">${A.ovr}</div><div class="ovrl">OVR</div><div class="ovrt">${t.name}</div></div>
-      <div class="ophint hint">Drag to turn</div></div>
+      <div class="ophint hint">Drag to turn</div><div class="opbusy" id="opBusy" hidden><span class="spin"></span> Dressing your operator…</div></div>
     <div class="opstats">
       <div class="between"><h2 style="margin:0">Attributes</h2><span class="hint">One per exam domain</span></div>
       ${radarSVG(A)}
@@ -1518,7 +1585,7 @@ function loadoutHTML(A, tab) {
       if (!opts) return `<label class="setrow"><div>${OP_LABEL[k]}</div><input type="checkbox" switch data-op="${k}"${c[k] ? " checked" : ""}></label>`;
       if (typeof opts[0] === "string") return `<div class="oprow"><div class="hint">${OP_LABEL[k]}</div><div class="row">${opts.map(col => `<button type="button" class="swatch" data-op="${k}" data-v="${col}" aria-pressed="${c[k] === col}" style="background:${col}" aria-label="${col}"></button>`).join("")}</div></div>`;
       return `<div class="oprow"><div class="hint">${OP_LABEL[k]}</div><div class="row">${opts.map(([v, l, need]) => { const ok = isOpen(need, A);
-        return `<button type="button" class="chip${ok ? "" : " lockedchip"}" data-op="${k}" data-v="${v}" aria-pressed="${c[k] === v}"${ok ? "" : ` disabled title="Unlocks at ${esc(needText(need))}"`}>${ok ? "" : icon("lock") + " "}${esc(l)}${ok ? "" : `<span class="need">${esc(needText(need))}</span>`}</button>`; }).join("")}</div></div>`;
+        return `<button type="button" class="chip${ok ? "" : " lockedchip"}" data-op="${k}" data-v="${v}" aria-pressed="${String(c[k]) === v}"${ok ? "" : ` disabled title="Unlocks at ${esc(needText(need))}"`}>${ok ? "" : icon("lock") + " "}${esc(l)}${ok ? "" : `<span class="need">${esc(needText(need))}</span>`}</button>`; }).join("")}</div></div>`;
     }).join("")}`;
 }
 let OP_DEFAULTS = null;
@@ -1527,7 +1594,7 @@ const opCfgDefaults = () => OP_DEFAULTS || {};
 // Put the operator + attributes + loadout into the profile page.
 function mountOperatorSection(slot) {
   const A = attributes();
-  let tab = "Body";
+  let tab = "Character";
   slot.innerHTML = operatorCardHTML(A) + `<div class="card" style="margin-top:14px"><div class="between"><h2 style="margin:0">Loadout</h2>
       <div class="row"><button class="btn ghost" id="opSnap" type="button">${icon("user")} Use as profile picture</button><button class="btn ghost" id="opReset" type="button">Reset</button></div></div>
       <p class="hint" style="margin-top:6px">Some gear is locked. Raise the attribute shown on it by practicing that domain, and it unlocks.</p>
@@ -1538,7 +1605,7 @@ function mountOperatorSection(slot) {
     $$("#opLoad [data-tab]").forEach(b => b.onclick = () => { tab = b.dataset.tab; drawLoad(); });
     $$("#opLoad [data-op]").forEach(b => {
       const k = b.dataset.op;
-      const apply = v => { const cfg = { ...opCfg(), [k]: v }; settings.operator = cfg; setSetting("operator", cfg); viewer && viewer.update({ ...opCfgDefaults(), ...cfg }); drawLoad(); };
+      const apply = v => { if (k === "height") v = +v; const cfg = { ...opCfg(), [k]: v }; settings.operator = cfg; setSetting("operator", cfg); viewer && viewer.update({ ...opCfgDefaults(), ...cfg }); drawLoad(); };
       if (b.type === "checkbox") b.onchange = () => apply(b.checked); else b.onclick = () => apply(b.dataset.v);
     });
   };
@@ -1556,7 +1623,8 @@ function mountOperatorSection(slot) {
     OP_DEFAULTS = m.DEFAULT_OPERATOR; drawLoad();
     const el = $("#opView"); if (!el) return;
     el.innerHTML = "";
-    try { viewer = m.mountOperator(el, { ...m.DEFAULT_OPERATOR, ...opCfg() }); }
+    const busy = b => { const x = $("#opBusy"); if (x) x.hidden = !b; };
+    try { viewer = m.mountOperator(el, { ...m.DEFAULT_OPERATOR, ...opCfg() }, { onLoading: busy, onError: () => { busy(false); const x = $("#opMsg"); if (x) x.textContent = "Part of the character couldn't load. Check your connection and try again."; } }); }
     catch { el.innerHTML = `<div class="opload">3D isn't available in this browser (WebGL is off).</div>`; }
   }).catch(() => { const el = $("#opView"); if (el) el.innerHTML = `<div class="opload">The 3D view couldn't load. Check your connection and refresh.</div>`; });
 }
@@ -1586,6 +1654,144 @@ const ROADMAP = [
   { track: "Security Program Management & Oversight", courses: [["Effective Security Governance", "5.1"], ["Risk Management", "5.2"], ["Security Compliance & Third-Party Risk", "5.3 · 5.4"], ["Audits, Assessments, & Awareness", "5.5 · 5.6"]] },
 ];
 const ROAD_TOTAL = ROADMAP.reduce((a, t) => a + t.courses.length, 0);
+
+// ── Track exams (one after each roadmap track) and the final exam ──
+// Like a class: pass the Track N exam (750+) to unlock Track N+1's sections. The Track 5 exam
+// unlocks the final, a full-length exam over every domain weighted like the real SY0-701.
+const COURSE_DAYS = (() => { let d = 0; return ROADMAP.map(t => t.courses.map(() => ++d)); })();
+const trackOfDay = day => COURSE_DAYS.findIndex(ds => ds.includes(+day));
+const TRACK_EXAM = { q: 40, pbq: 2, min: 50 }, FINAL_EXAM = { q: 90, pbq: 5, min: 90 };
+const gatedCfg = kind => kind === "final" ? FINAL_EXAM : TRACK_EXAM;
+const examKind = kind => kind === "final" ? "Final exam" : `Track ${kind.slice(1)} exam`;
+const kindAttempts = kind => attempts().filter(a => a.kind === kind);
+const examPassed = kind => kindAttempts(kind).some(a => a.scaled >= PASS);
+// passed | ready | sections (quizzes left) | notes (notes not in yet) | locked (earlier exam not passed)
+function trackExamState(ti) {
+  if (examPassed("t" + (ti + 1))) return "passed";
+  if (ti > 0 && !examPassed("t" + ti)) return "locked";
+  const days = COURSE_DAYS[ti];
+  if (!days.every(d => NOTES.some(s => s.day == d))) return "notes";
+  if (!NOTES.filter(s => days.includes(+s.day)).every(s => passed.has(s.id))) return "sections";
+  return "ready";
+}
+const examState = kind => kind === "final" ? (examPassed("final") ? "passed" : examPassed("t5") ? "ready" : "locked") : trackExamState(+kind.slice(1) - 1);
+const gatedOpen = kind => ["ready", "passed"].includes(examState(kind));
+const STATE_LABEL = { passed: "Passed", ready: "Ready to take", sections: "Pass every section quiz first", notes: "Waiting for your notes", locked: "Locked" };
+
+// Questions: the main bank first, ones you haven't seen first; repeats come back reworded by the AI.
+async function buildGatedExam(kind, onProgress) {
+  const cfg = gatedCfg(kind), final = kind === "final";
+  const days = final ? COURSE_DAYS.flat() : COURSE_DAYS[+kind.slice(1) - 1];
+  const inDays = q => days.includes(+q.d);
+  const pbqs = shuffle(PBQS.filter(inDays)).slice(0, cfg.pbq), need = cfg.q - pbqs.length;
+  const examOnly = new Set(EXAM_QUESTIONS);
+  const rank = q => (q.b ? 0 : 2) + (seen.has(qid(q)) ? 4 : 0) + (examOnly.has(q) ? 0 : .5) + Math.random();
+  const pool = [...EXAM_QUESTIONS, ...QUESTIONS].filter(inDays).map(q => [q, rank(q)]).sort((a, b) => a[1] - b[1]).map(x => x[0]);
+  let picks = [];
+  if (final) DOMAINS.forEach((d, i) => picks.push(...pool.filter(q => COURSE_DAYS[i].includes(+q.d)).slice(0, Math.round(need * d.w / 100))));
+  picks.push(...pool.filter(q => !picks.includes(q)).slice(0, need - picks.length));
+  const items = shuffle(picks.slice(0, need)).map(q => newItem(q, false));
+  const stale = items.filter(it => seen.has(statKey(it.q)));
+  let failedReword = 0;
+  if (stale.length && !aiDown) { const n = chunk(stale, 10).length; let d = 0; onProgress && onProgress(0, n); failedReword = await rewordItems(stale, () => onProgress && onProgress(++d, n)); }
+  return { items: [...pbqs.map(p => newItem(p, true)), ...items], repeats: aiDown ? stale.length : failedReword, failedReword };
+}
+
+function gatedResultHTML(a) {
+  const pass = a.scaled >= PASS, ti = a.kind === "final" ? 5 : +a.kind.slice(1);
+  const nextTrack = ROADMAP[ti], nextSec = nextTrack && NOTES.find(s => COURSE_DAYS[ti].includes(+s.day));
+  return pass
+    ? `<div class="callout tip">${icon("check")} <b>${esc(examKind(a.kind))} passed.</b> ${a.kind === "final" ? "You've finished the course. Book the real exam while it's fresh!" : ti === 5 ? "The <b>final exam</b> is unlocked." : `<b>Track ${ti + 1}: ${esc(nextTrack.track)}</b> is unlocked${nextSec ? "" : " (its sections open as soon as your notes are in)"}.`}
+        <div class="row" style="margin-top:8px">${a.kind === "t5" ? `<a class="btn" href="#/exam/track/final">Go to the final exam ›</a>` : nextSec ? `<a class="btn" href="#/notes/${nextSec.id}">Start Track ${ti + 1} ›</a>` : ""}<a class="btn ghost" href="#/grades">My grades</a></div></div>`
+    : `<div class="callout warn">${icon("x")} <b>Not passed yet.</b> You need ${PASS} to move on. Your <a href="#/grades">grades page</a> lists the topics to work on; drill them, then retake. Questions you've seen come back reworded.</div>`;
+}
+
+route(/^\/exam\/track\/(t[1-5]|final)$/, kind => {
+  const st = examState(kind), cfg = gatedCfg(kind), final = kind === "final", ti = final ? -1 : +kind.slice(1) - 1;
+  const at = kindAttempts(kind), best = at.length ? Math.max(...at.map(a => a.scaled)) : null;
+  const scope = final ? "every domain, weighted like the real exam (Domain 1 12%, 2 22%, 3 18%, 4 28%, 5 20%)"
+    : `Track ${ti + 1}: ${esc(ROADMAP[ti].track)} (Days ${COURSE_DAYS[ti][0]}–${COURSE_DAYS[ti].at(-1)}: ${ROADMAP[ti].courses.map(c => esc(c[0])).join(", ")})`;
+  const why = { sections: `Pass every section quiz in Days ${COURSE_DAYS[Math.max(ti, 0)][0]}–${COURSE_DAYS[Math.max(ti, 0)].at(-1)} first.`, notes: "This track's notes aren't all in Notion yet. The exam opens once they are and you've passed their quizzes.", locked: final ? "Pass the Track 5 exam first." : `Pass the Track ${ti} exam first.` }[st];
+  view.innerHTML = `<div class="faint" style="font-size:.85rem"><a href="#/grades">My grades</a> › ${esc(examKind(kind))}</div>
+  <h1>${esc(examKind(kind))}</h1><p class="muted">Covers ${scope}.</p>
+  <div class="grid g3">
+    <div class="card tile"><div class="n">${cfg.q}</div><div class="l">questions · ${cfg.pbq} PBQs</div></div>
+    <div class="card tile"><div class="n">${cfg.min}</div><div class="l">minutes</div></div>
+    <div class="card tile"><div class="n">${best ?? "—"}</div><div class="l">${best == null ? "Not taken yet" : `Best of ${at.length} attempt${at.length === 1 ? "" : "s"}`}</div></div></div>
+  <div class="card" style="margin-top:14px"><h2>How it works</h2><ul class="rules">
+    <li>${icon("shield")} Same rules as the practice exam: proctored, full screen, timed, no going back.</li>
+    <li>${icon("trophy")} Pass with <b>${PASS}+</b> on the 100–900 scale (about ${Math.round((PASS - 100) / 8)}%). ${final ? "This is your last checkpoint before the real thing." : `Passing unlocks ${ti === 4 ? "the final exam" : `Track ${ti + 2}`}.`}</li>
+    <li>${icon("book")} Mostly questions from the main bank, ones you haven't seen first. Repeats come back reworded.</li>
+    <li>${icon("receipt")} Every attempt is recorded on <a href="#/grades">My grades</a>. Retake as many times as you need.</li></ul></div>
+  <div class="row" style="margin-top:16px">${gatedOpen(kind)
+    ? `<button class="btn" id="gGo">${st === "passed" ? "Retake" : "Continue"} to system check ›</button>`
+    : `<span class="tag">${icon("lock")} ${esc(STATE_LABEL[st])}</span><span class="hint">${esc(why || "")}</span>`}</div>`;
+  const go = $("#gGo"); if (go) go.onclick = () => { sessionStorage.setItem("secplus-kind", kind); sessionStorage.setItem("secplus-len", cfg.q); location.hash = "#/exam/check"; };
+});
+
+// ── Gradebook ──
+const letterOf = p => p >= 90 ? "A" : p >= 80 ? "B" : p >= 70 ? "C" : p >= 60 ? "D" : "F";
+const scaledPct = sc => Math.round((sc - 100) / 8);
+const avgOf = a => a.reduce((x, y) => x + y, 0) / a.length;
+function topicAccuracy() {
+  const qOfKey = {}; [...QUESTIONS, ...EXAM_QUESTIONS].forEach(q => { qOfKey[qid(q)] = q; });
+  const tp = {};
+  for (const [k, v] of Object.entries(stats)) { const q = qOfKey[k]; if (!q) continue; const t = tp[q.t] ||= { t: q.t, d: +q.d, seen: 0, miss: 0 }; t.seen += v.seen; t.miss += v.miss; }
+  return Object.values(tp).map(t => ({ ...t, acc: (t.seen - t.miss) / t.seen }));
+}
+function gradebook() {
+  const quizzes = NOTES.filter(hasQuiz).map(s => ({ s, best: quizBest[s.id] }));
+  const exams = [...ROADMAP.map((t, i) => ({ kind: "t" + (i + 1), name: `Track ${i + 1}: ${t.track}` })), { kind: "final", name: "Final exam" }]
+    .map(e => { const at = kindAttempts(e.kind); return { ...e, state: examState(e.kind), at, best: at.length ? Math.max(...at.map(a => a.scaled)) : null }; });
+  const qDone = quizzes.filter(x => x.best != null), eDone = exams.filter(e => e.best != null && e.kind !== "final"), fin = exams.at(-1);
+  const parts = [];
+  if (qDone.length) parts.push([30, avgOf(qDone.map(x => x.best))]);
+  if (eDone.length) parts.push([50, avgOf(eDone.map(e => scaledPct(e.best)))]);
+  if (fin.best != null) parts.push([20, scaledPct(fin.best)]);
+  const course = parts.length ? Math.round(parts.reduce((a, [w, p]) => a + w * p, 0) / parts.reduce((a, [w]) => a + w, 0)) : null;
+  const acc = topicAccuracy().filter(t => t.seen >= 3);
+  const weak = acc.filter(t => t.acc < .8).sort((a, b) => a.acc - b.acc).slice(0, 6);
+  const A = attributes(), openDoms = A.doms.filter(d => d.open), weakDom = openDoms.length ? openDoms.slice().sort((a, b) => a.v - b.v)[0] : null;
+  // What to work on next, most important first
+  const todo = [];
+  const readyExam = exams.find(e => e.state === "ready");
+  if (readyExam) todo.push([`Take the ${examKind(readyExam.kind)}`, readyExam.at.length ? `Best so far ${readyExam.best}. You need ${PASS}.` : "You've passed every section in this track. Time for the exam.", `#/exam/track/${readyExam.kind}`, "trophy"]);
+  const failedQ = quizzes.filter(x => x.best != null && !passed.has(x.s.id));
+  failedQ.slice(0, 2).forEach(x => todo.push([`Retake the quiz: ${x.s.title}`, `Best ${x.best}%, you need ${QUIZ_PASS * 100}%.`, `#/notes/${x.s.id}`, "pencil"]));
+  const nx = NOTES[frontier()];
+  if (nx && isUnlocked(nx) && !failedQ.some(x => x.s === nx)) todo.push([`Next section: ${nx.title}`, `Day ${nx.day}. Read it, then pass its quiz.`, `#/notes/${nx.id}`, "play"]);
+  if (weak.length) todo.push([`Drill your weak spots: ${weak.slice(0, 3).map(t => t.t).join(", ")}`, `You're getting ${Math.round(weak[0].acc * 100)}% on ${weak[0].t}. Aim for 80%+.`, "#/practice/weak", "target"]);
+  if (weakDom && weakDom.v < 60) todo.push([`Train ${weakDom.name}`, `Your lowest attribute (${weakDom.v}). Training sessions raise it.`, `#/train/${weakDom.key}`, weakDom.ic]);
+  return { quizzes, exams, course, weak, todo, A };
+}
+const gradeChip = p => p == null ? `<span class="faint">—</span>` : `<span class="grade g${letterOf(p)}">${letterOf(p)}</span> <span class="hint">${p}%</span>`;
+function reportCardHTML() {
+  const g = gradebook(), top = g.todo[0];
+  return `<a class="card reportcard" href="#/grades"><div class="row" style="gap:16px">
+    <div class="bigletter ${g.course == null ? "" : "g" + letterOf(g.course)}">${g.course == null ? "—" : letterOf(g.course)}</div>
+    <div style="flex:1"><div class="hint">Course grade${g.course == null ? "" : ` · ${g.course}%`}</div><h2 style="margin:2px 0">${top ? esc(top[0]) : "You're all caught up"}</h2>
+      <div class="muted" style="font-size:.9rem">${top ? esc(top[1]) : "New sections show up as your notes come in."}</div></div>
+    <span class="hint">My grades ›</span></div></a>`;
+}
+route(/^\/grades$/, () => {
+  const g = gradebook();
+  const exRow = e => `<a class="li" href="#/exam/track/${e.kind}"><span class="row" style="gap:10px"><span class="rdot ${e.state === "passed" ? "cleared" : e.state === "ready" ? "next" : "todo"}">${icon(e.state === "passed" ? "check" : e.state === "ready" ? "play" : "lock")}</span><span>${esc(e.name)}${e.at.length ? ` <span class="faint">· ${e.at.length} attempt${e.at.length === 1 ? "" : "s"}</span>` : ""}</span></span>
+    <span class="row" style="gap:10px">${e.best != null ? `<b>${e.best}</b>${gradeChip(scaledPct(e.best))}` : ""}<span class="tag ${e.state === "passed" ? "good" : ""}">${esc(STATE_LABEL[e.state])}</span></span></a>`;
+  view.innerHTML = `<h1>My grades</h1><p class="muted">Your report card for the course. Section quizzes count 30%, track exams 50%, the final 20% (only what you've taken counts so far). A = 90+, B = 80+, C = 70+, D = 60+.</p>
+  <div class="grid g2">
+    <div class="card"><div class="row" style="gap:18px"><div class="bigletter ${g.course == null ? "" : "g" + letterOf(g.course)}">${g.course == null ? "—" : letterOf(g.course)}</div>
+      <div><div class="hint">Course grade</div><div class="bigscore" style="font-size:2.2rem">${g.course == null ? "No grades yet" : g.course + "%"}</div>
+      <div class="hint">${g.quizzes.filter(x => passed.has(x.s.id)).length}/${g.quizzes.length} section quizzes passed · ${g.exams.filter(e => e.state === "passed").length}/6 exams passed</div></div></div></div>
+    <div class="card"><h2 style="margin-top:0">What to work on</h2>${g.todo.length ? `<div class="list">${g.todo.map(([t, sub, href, ic]) => `<a class="li" href="${href}"><span class="row" style="gap:10px">${icon(ic)}<span><b>${esc(t)}</b><div class="hint">${esc(sub)}</div></span></span><span>›</span></a>`).join("")}</div>` : `<p class="muted">Nothing pending. Nice work.</p>`}</div>
+  </div>
+  <div class="card" style="margin-top:14px"><h2>Exams</h2><p class="hint" style="margin-top:0">One exam closes each track. You can't start the next track until you pass it (750+). The final opens after Track 5.</p><div class="list">${g.exams.map(exRow).join("")}</div></div>
+  <div class="grid g2" style="margin-top:14px">
+    <div class="card"><h2>Weak spots</h2>${g.weak.length ? `<div class="list">${g.weak.map(t => { const s = TOPIC_SECTION[t.t]; return `<a class="li" href="${s ? "#/notes/" + s.id : "#/practice/weak"}"><span>${esc(t.t)} <span class="faint">· Day ${t.d}</span></span><span class="muted">${Math.round(t.acc * 100)}%<span class="meter"><div style="width:${t.acc * 100}%"></div></span></span></a>`; }).join("")}</div><div class="row" style="margin-top:12px"><a class="btn" href="#/practice/weak">${icon("target")} Drill these now</a></div>`
+      : `<p class="muted">Topics where you're under 80% (after at least 3 questions) show up here.</p>`}</div>
+    <div class="card"><h2>Domains</h2><div class="list">${g.A.doms.map(d => `<a class="li" href="#/train/${d.key}"><span class="row" style="gap:10px">${icon(d.ic)}<span>${esc(d.full)} <span class="faint">· ${d.w}%</span></span></span><span class="muted">${d.open ? d.v : "—"}<span class="meter"><div style="width:${d.v}%"></div></span></span></a>`).join("")}</div><p class="hint">0–100 ratings from everything you've answered. Practice raises them.</p></div>
+  </div>
+  <div class="card" style="margin-top:14px"><h2>Section quizzes</h2>${noteDays().map(([d, n]) => `<h3 style="margin:14px 0 6px">Day ${d}: ${esc(n)}</h3><table class="plain">${g.quizzes.filter(x => x.s.day == d).map(x => `<tr><td><a href="#/notes/${x.s.id}">${esc(x.s.title)}</a></td><td class="num">${gradeChip(x.best)}</td><td class="num">${passed.has(x.s.id) ? `<span class="ok">${icon("check")} Passed</span>` : x.best != null ? `<span class="no">Not yet</span>` : `<span class="faint">Not taken</span>`}</td></tr>`).join("")}</table>`).join("")}</div>`;
+});
 // Course k (in order) is class Day k+1 in the notebook.
 function roadStatus(day) {
   const secs = NOTES.filter(s => s.day == day);
@@ -1601,7 +1807,9 @@ route(/^\/roadmap$/, () => {
   ${ROADMAP.map((t, ti) => `<div class="card road" style="margin-top:14px"><div class="row" style="gap:12px"><span class="tnum">${ti + 1}</span><div><h2 style="margin:0">${esc(t.track)}</h2><div class="hint">Domain ${ti + 1} · ${DOMAINS[ti].w}% of the exam</div></div></div>
     <div class="list" style="margin-top:10px">${t.courses.map(([name, obj]) => { day++; const st = roadStatus(day), sec = NOTES.find(s => s.day == day);
       const inner = `<span class="row" style="gap:10px"><span class="rdot ${st}">${icon(st === "cleared" ? "check" : st === "next" ? "play" : st === "notes" ? "book" : "lock")}</span><span>${esc(name)} <span class="faint">· Day ${day} · Obj ${obj}</span></span></span><span class="tag ${st === "cleared" ? "good" : ""}">${label[st]}</span>`;
-      return sec ? `<a class="li" href="#/notes/${sec.id}">${inner}</a>` : `<div class="li">${inner}</div>`; }).join("")}</div></div>`).join("")}`;
+      return sec ? `<a class="li" href="#/notes/${sec.id}">${inner}</a>` : `<div class="li">${inner}</div>`; }).join("")}
+      ${(() => { const st = trackExamState(ti); return `<a class="li examrow" href="#/exam/track/t${ti + 1}"><span class="row" style="gap:10px"><span class="rdot ${st === "passed" ? "cleared" : st === "ready" ? "next" : "todo"}">${icon(st === "passed" ? "check" : st === "ready" ? "trophy" : "lock")}</span><span><b>Track ${ti + 1} exam</b> <span class="faint">· ${TRACK_EXAM.q} questions · pass to unlock ${ti === 4 ? "the final" : "Track " + (ti + 2)}</span></span></span><span class="tag ${st === "passed" ? "good" : ""}">${esc(STATE_LABEL[st])}</span></a>`; })()}</div></div>`).join("")}
+  ${(() => { const st = examState("final"); return `<div class="card road" style="margin-top:14px"><a class="li examrow" href="#/exam/track/final"><span class="row" style="gap:10px"><span class="rdot ${st === "passed" ? "cleared" : st === "ready" ? "next" : "todo"}">${icon(st === "passed" ? "check" : "trophy")}</span><span><b>Final exam</b> <span class="faint">· ${FINAL_EXAM.q} questions over all five domains</span></span></span><span class="tag ${st === "passed" ? "good" : ""}">${esc(STATE_LABEL[st])}</span></a></div>`; })()}`;
 });
 
 // ═════════════════════════ AI tutor (audio class + chat) ═════════════════════════

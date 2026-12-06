@@ -551,3 +551,17 @@ body.zoom-open { overflow: hidden; }
   .opstage { min-height: 380px; }
   .opstats { padding: 0 16px 16px; }
 }
+
+/* ── gradebook & track exams ── */
+.grade { display: inline-grid; place-items: center; min-width: 26px; height: 26px; padding: 0 6px; border-radius: 8px; font-weight: 800; font-size: .85rem; background: var(--card2); }
+.grade.gA, .bigletter.gA { color: var(--good); background: var(--good-bg); }
+.grade.gB, .bigletter.gB { color: var(--a2); background: var(--card2); }
+.grade.gC, .bigletter.gC { color: var(--warn); background: var(--warn-bg); }
+.grade.gD, .grade.gF, .bigletter.gD, .bigletter.gF { color: var(--bad); background: var(--bad-bg); }
+.bigletter { width: 72px; height: 72px; border-radius: 18px; display: grid; place-items: center; font-size: 2.6rem; font-weight: 900; background: var(--card2); color: var(--muted); flex: none; }
+.reportcard { display: block; margin: 14px 0; color: inherit; text-decoration: none; }
+.reportcard:hover { border-color: var(--a2); }
+.li.examrow { border-top: 1px dashed var(--line); }
+.opbusy { position: absolute; left: 12px; bottom: 12px; display: flex; gap: 8px; align-items: center; font-size: .85rem; color: var(--muted); background: color-mix(in srgb, var(--card) 85%, transparent); padding: 6px 10px; border-radius: 10px; }
+.dgicon { pointer-events: none; }
+.note pre.mermaid svg { overflow: visible; }
