@@ -62,6 +62,17 @@ const SECTION_MAP = {
   "5:6": ["d5-password", ["Password Attacks"], "2.4"],
   "5:7": ["d5-iocs", ["Indicators of Compromise"], "2.4"],
   "5:fixes": ["d5-fixes", [], ""],
+  "6:1": ["d6-segment", ["Segmentation & Zoning", "Segmentation & Access"], "2.5"],
+  "6:2": ["d6-acl", ["ACLs & Security Groups"], "2.5"],
+  "6:3": ["d6-perms", ["Permissions"], "2.5"],
+  "6:4": ["d6-config", ["Configuration Management"], "2.5"],
+  "6:5": ["d6-patch", ["Patch Management"], "2.5"],
+  "6:6": ["d6-leastpriv", ["Least Privilege"], "2.5"],
+  "6:7": ["d6-sod", ["Separation of Duties"], "2.5"],
+  "6:8": ["d6-offboard", ["Offboarding & Decommissioning"], "2.5"],
+  "6:9": ["d6-monitor", ["Access Monitoring"], "2.5"],
+  "6:10": ["d6-harden", ["Hardening"], "2.5"],
+  "6:fixes": ["d6-fixes", [], ""],
 };
 
 // SY0-701 objectives used on the score report.

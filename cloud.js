@@ -9,7 +9,7 @@ const configured = window.CONFIG && CONFIG.SUPABASE_URL && CONFIG.SUPABASE_ANON_
 const sb = configured ? supabase.createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, { auth: { persistSession: true, autoRefreshToken: true } }) : null;
 
 // Keys that belong to an account and are synced (inside the user_data row).
-const SYNCED = { stats: "secplus-testing-stats-v1", passed: "secplus-passed-v1", best: "secplus-quiz-best-v1", active: "secplus-active-exam-v2", settings: "secplus-settings-v1", activity: "secplus-activity-v1", seen: "secplus-seen-v1" };
+const SYNCED = { stats: "secplus-testing-stats-v1", passed: "secplus-passed-v1", best: "secplus-quiz-best-v1", active: "secplus-active-exam-v2", settings: "secplus-settings-v1", activity: "secplus-activity-v1", seen: "secplus-seen-v1", srs: "secplus-srs-v1" };
 const ATTEMPTS = "secplus-attempts-v2";
 
 let user = null, pushTimer = 0, ns = "";
@@ -92,6 +92,9 @@ async function pull() {
   lset(SYNCED.settings, !ls ? rs || {} : !rs ? ls : (ls._at || 0) >= (rs._at || 0) ? ls : rs);
   // Questions already shown (so exams don't repeat them): union of both sides, newest kept.
   lset(SYNCED.seen, [...new Set([...(Array.isArray(r.seen) ? r.seen : []), ...lget(SYNCED.seen, [])])].slice(-3000));
+  // Flashcard schedule: for each card keep whichever side reviewed it last.
+  const srs = { ...(r.srs && typeof r.srs === "object" ? r.srs : {}) }; for (const [k, v] of Object.entries(lget(SYNCED.srs, {}))) if (!srs[k] || (v.at || 0) >= (srs[k].at || 0)) srs[k] = v;
+  lset(SYNCED.srs, srs);
   lset(SYNCED.activity, [...new Set([...(lget(SYNCED.activity, [])), ...(Array.isArray(r.activity) ? r.activity : [])])].filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort().slice(-400));
 
   const remote = (rows || []).map(x => x.data);

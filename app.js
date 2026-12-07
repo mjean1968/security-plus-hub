@@ -13,7 +13,7 @@ const fmtDate = t => new Date(t).toLocaleString([], { month: "short", day: "nume
 const load = (k, d) => { try { const v = JSON.parse(localStorage.getItem(Cloud.ns + k)); return v ?? d; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(Cloud.ns + k, JSON.stringify(v)); Cloud.touch(k); if (STUDY_KEYS.includes(k)) markActive(); return true; } catch { return false; } };
 
-const K = { stats: "secplus-testing-stats-v1", passed: "secplus-passed-v1", best: "secplus-quiz-best-v1", attempts: "secplus-attempts-v2", active: "secplus-active-exam-v2", settings: "secplus-settings-v1", activity: "secplus-activity-v1", seen: "secplus-seen-v1" };
+const K = { stats: "secplus-testing-stats-v1", passed: "secplus-passed-v1", best: "secplus-quiz-best-v1", attempts: "secplus-attempts-v2", active: "secplus-active-exam-v2", settings: "secplus-settings-v1", activity: "secplus-activity-v1", seen: "secplus-seen-v1", srs: "secplus-srs-v1" };
 // Days you studied (for streaks). Any quiz answer, section pass, or exam counts.
 const STUDY_KEYS = [K.stats, K.passed, K.best, K.attempts];
 const today = (d = new Date()) => d.toLocaleDateString("en-CA"); // YYYY-MM-DD, local time
@@ -333,6 +333,8 @@ function navHTML(path) {
     <a class="${on("/watchlist")}" href="#/watchlist">${icon("star")} Exam Watchlist</a>
     <a class="${on("/roadmap")}" href="#/roadmap">${icon("map")} Course roadmap</a>
     <a class="${on("/grades")}" href="#/grades">${icon("receipt")} My grades</a>
+    <a class="${on("/memorize")}" href="#/memorize">${icon("bulb")} Memorize</a>
+    <a class="${on("/glossary")}" href="#/glossary">${icon("book")} Glossary</a>
     <div class="grp">Test yourself</div>
     <a class="${on("/practice")}" href="#/practice">${icon("pencil")} Practice quiz</a>
     <a class="${on("/exam")}" href="#/exam">${icon("shield")} Practice exam</a>
@@ -386,7 +388,7 @@ route(/^\/$/, () => {
     <div style="position:relative;margin-top:16px">${levelBar(pr)}</div>
   </div>
 
-  ${reportCardHTML()}
+  <div class="grid g2">${reportCardHTML()}${memoryCardHTML()}</div>
   <div class="grid g4">
     <div class="card tile"><div class="n">${at.length}</div><div class="l">Practice exams taken</div></div>
     <div class="card tile"><div class="n">${best ?? "—"}</div><div class="l">Best score${best != null ? (best >= PASS ? " · passing" : " · below 750") : ""}</div></div>
@@ -635,6 +637,7 @@ route(/^\/notes\/([\w-]+)$/, id => {
         <div class="prog" style="margin:10px 0 6px"><div style="width:${dayDone / daySecs.length * 100}%"></div></div>
         <div class="steps">${daySecs.map(x => { const st = passed.has(x.id) ? "check" : isUnlocked(x) ? "play" : "lock"; return `<a class="${x.id === id ? "on" : ""} ${st === "lock" ? "lk" : ""}" href="#/notes/${x.id}"><span class="ck">${icon(st)}</span><span>${esc(x.title)}</span></a>`; }).join("")}</div>
       </div>
+      ${noteCards(s).length ? `<div class="card"><h2 class="ih">${icon("bulb")} Remember it</h2><p class="hint" style="margin-top:0">${noteCards(s).length} fill-in-the-blank flashcards from this section's bold words. Underlined words open the glossary.</p><a class="btn ghost" href="#/memorize/${s.id}">Memorize this section</a></div>` : ""}
       ${dayWatch.length ? `<div class="card"><h2 class="ih">${icon("star")} Day ${s.day} on the exam</h2><div class="list">${dayWatch.map(([t, wid]) => `<a class="li" style="font-size:.86rem" href="#/notes/${wid}"><span>${t}</span></a>`).join("")}</div></div>` : ""}
     </aside>
   </div>`;
@@ -650,6 +653,7 @@ route(/^\/notes\/([\w-]+)$/, id => {
   drawToc("");
   $("#noteSearch").oninput = e => drawToc(e.target.value);
   $$(".note .ci[data-i]").forEach(el => { el.innerHTML = icon(el.dataset.i); });
+  linkGlossary($(".note"));
   tutor.bindNotes();
   markZoomables();
   renderMermaid();
@@ -944,8 +948,6 @@ route(/^\/profile$/, () => {
     <div style="margin-top:18px">${levelBar(p)}</div>
   </div>
 
-  <div id="opSlot" style="margin-top:14px"></div>
-
   <div class="grid g4" style="margin-top:14px">
     <div class="card tile"><div class="ticon">${icon("bolt")}</div><div class="n">${p.xp}</div><div class="l">Total XP</div></div>
     <div class="card tile"><div class="ticon">${icon("flame")}</div><div class="n">${p.st.cur}</div><div class="l">Day streak (best ${p.st.best})</div></div>
@@ -993,9 +995,284 @@ route(/^\/profile$/, () => {
   };
   const uploadTile = $("#avGrid .upload");
   uploadTile.onclick = e => { if (settings.avatarImg && e.target.id !== "avFile" && settings.avatar !== "upload") { e.preventDefault(); setSetting("avatar", "upload"); router(); } };
-  mountOperatorSection($("#opSlot"));
   const rm = $("#avRemove"); if (rm) rm.onclick = () => { settings.avatarImg = ""; setSetting("avatar", settings.avatar === "upload" ? "cat" : settings.avatar); router(); };
 });
+
+
+// ═════════════════════════ study tools: glossary + memorize (spaced repetition) ═════════════════════════
+const maxStudyDay = () => Math.max(1, ...NOTES.filter(s => isUnlocked(s) || passed.has(s.id)).map(s => +s.day));
+const inQuiz = () => { const m = location.hash.match(/^#\/practice\/([\w-]+)$/); return !!(m && SECTION[m[1]] && !$("#view .report")); };
+const glText = g => g.a ? `${g.x}. ${g.d}` : g.d;
+
+// ── Glossary links inside the notes: the first mention of each term in a section gets a dotted underline; tap for the meaning.
+const GL_INDEX = (() => {
+  const by = {}, keys = [];
+  GLOSSARY.forEach((g, i) => { by[g.k.toLowerCase()] = i; keys.push(g.k); });
+  keys.sort((a, b) => b.length - a.length);
+  const re = new RegExp(`(?<![\\w-])(${keys.map(k => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})(?![\\w-])`, "gi");
+  return { by, re };
+})();
+function linkGlossary(root) {
+  if (!root) return;
+  const used = new Set();
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, { acceptNode: n => n.parentElement.closest("pre, code, a, svg, h1, h2, h3, .gl, .zoombtn, button, .tag") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT });
+  const nodes = []; while (walker.nextNode()) nodes.push(walker.currentNode);
+  nodes.forEach(node => {
+    const txt = node.nodeValue; GL_INDEX.re.lastIndex = 0;
+    let m, last = 0, frag = null;
+    while ((m = GL_INDEX.re.exec(txt))) {
+      const i = GL_INDEX.by[m[1].toLowerCase()], g = GLOSSARY[i];
+      // acronyms must match their capitals exactly ("MAC" yes, "mac" no)
+      if (i == null || used.has(i) || (g.a && m[1] !== g.k)) continue;
+      used.add(i); frag ||= document.createDocumentFragment();
+      frag.append(txt.slice(last, m.index));
+      const s = document.createElement("span"); s.className = "gl"; s.dataset.g = i; s.tabIndex = 0; s.textContent = m[1]; s.setAttribute("role", "button");
+      frag.append(s); last = m.index + m[1].length;
+    }
+    if (frag) { frag.append(txt.slice(last)); node.replaceWith(frag); }
+  });
+}
+function showGlPop(el) {
+  $$(".glpop").forEach(p => p.remove());
+  const g = GLOSSARY[+el.dataset.g]; if (!g) return;
+  const p = document.createElement("div"); p.className = "glpop"; p.setAttribute("role", "tooltip");
+  p.innerHTML = `<b>${esc(g.k)}</b>${g.a ? `<div class="glx">${esc(g.x)}</div>` : ""}<div>${esc(g.d)}</div><div class="hint">Day ${g.day} · <a href="#/glossary?q=${encodeURIComponent(g.k)}">Glossary ›</a></div>`;
+  document.body.appendChild(p);
+  const r = el.getBoundingClientRect(), w = Math.min(320, innerWidth - 20);
+  p.style.width = w + "px";
+  p.style.left = Math.max(10, Math.min(innerWidth - w - 10, r.left + r.width / 2 - w / 2)) + "px";
+  const below = r.bottom + 8, h = p.offsetHeight;
+  p.style.top = (below + h > innerHeight - 10 ? r.top - h - 8 : below) + scrollY + "px";
+}
+document.addEventListener("click", e => {
+  const el = e.target.closest(".gl"); if (el) { e.preventDefault(); e.stopPropagation(); showGlPop(el); return; }
+  if (!e.target.closest(".glpop")) $$(".glpop").forEach(p => p.remove());
+}, true);
+document.addEventListener("keydown", e => { if (e.key === "Enter" && e.target.classList && e.target.classList.contains("gl")) showGlPop(e.target); if (e.key === "Escape") $$(".glpop").forEach(p => p.remove()); });
+addEventListener("hashchange", () => $$(".glpop").forEach(p => p.remove()));
+
+// ── Glossary list (page + slide-out drawer reachable from every page except quizzes/exams)
+function glListHTML(q, mode, scope) {
+  const t = q.trim().toLowerCase(), md = maxStudyDay();
+  const list = GLOSSARY.filter(g => (mode === "all" || (mode === "acr") === !!g.a) && (scope === "all" || g.day <= md)
+    && (!t || (g.k + " " + (g.x || "") + " " + g.d).toLowerCase().includes(t)))
+    .sort((a, b) => a.k.localeCompare(b.k, "en", { sensitivity: "base" }));
+  if (!list.length) return `<p class="muted">No matches${scope !== "all" ? `. Try <b>Whole course</b>: you've studied up to Day ${md}.` : "."}</p>`;
+  let letter = "";
+  return list.map(g => { const L = g.k[0].toUpperCase(); const head = L !== letter ? `<div class="gletter">${(letter = L)}</div>` : "";
+    return head + `<div class="glrow"><div class="glk">${esc(g.k)}${g.a ? "" : ""}</div><div>${g.a ? `<div class="glx">${esc(g.x)}</div>` : ""}<div class="muted">${esc(g.d)}</div></div><span class="faint gld">Day ${g.day}</span></div>`; }).join("");
+}
+function glControls(id, st) {
+  return `<input class="glsearch" id="${id}Q" placeholder="Search ${GLOSSARY.length} terms and acronyms…" autocomplete="off" value="${esc(st.q)}">
+    <div class="row" style="margin:10px 0">
+      <div class="seg">${[["all", "All"], ["acr", "Acronyms"], ["term", "Key terms"]].map(([v, l]) => `<button type="button" data-gm="${v}" aria-pressed="${st.mode === v}">${l}</button>`).join("")}</div>
+      <div class="seg">${[["studied", `Studied (Days 1–${maxStudyDay()})`], ["all", "Whole course"]].map(([v, l]) => `<button type="button" data-gs="${v}" aria-pressed="${st.scope === v}">${l}</button>`).join("")}</div></div>`;
+}
+function bindGl(host, id, st, draw) {
+  const q = $(`#${id}Q`, host); q.oninput = () => { st.q = q.value; draw(false); };
+  $$("[data-gm]", host).forEach(b => b.onclick = () => { st.mode = b.dataset.gm; draw(true); });
+  $$("[data-gs]", host).forEach(b => b.onclick = () => { st.scope = b.dataset.gs; draw(true); });
+}
+const glState = { q: "", mode: "all", scope: "studied" };
+route(/^\/glossary(?:\?q=(.*))?$/, q => {
+  if (q != null) { glState.q = decodeURIComponent(q); glState.scope = "all"; }
+  const draw = full => {
+    if (full) {
+      view.innerHTML = `<h1 class="ih">${icon("book")} Glossary</h1><p class="muted">The acronyms and key terms that matter most for SY0-701. Words from this list are underlined in your notes: tap one to see its meaning. Want to lock them in? <a href="#/memorize">Memorize them with flashcards ›</a></p>
+        <div class="card">${glControls("gp", glState)}<div id="gpList" class="gllist"></div></div>`;
+      bindGl(view, "gp", glState, draw);
+    }
+    $("#gpList").innerHTML = glListHTML(glState.q, glState.mode, glState.scope);
+  };
+  draw(true);
+});
+const drawerState = { q: "", mode: "all", scope: "studied", open: false };
+function drawGlossaryFab() {
+  let fab = $("#glFab"), dr = $("#glDrawer");
+  const hide = inQuiz() || /^#\/(glossary|exam\/check)/.test(location.hash);
+  if (!fab) { fab = document.createElement("button"); fab.id = "glFab"; fab.type = "button"; fab.className = "glfab"; fab.innerHTML = `${icon("book")}<span>Glossary</span>`; fab.setAttribute("aria-label", "Open the glossary");
+    fab.onclick = () => { drawerState.open = !drawerState.open; drawGlossaryFab(); }; $("#app").appendChild(fab); }
+  fab.hidden = hide;
+  if (hide || !drawerState.open) { if (dr) dr.remove(); drawerState.open = false; return; }
+  if (!dr) { dr = document.createElement("aside"); dr.id = "glDrawer"; dr.className = "gldrawer"; dr.setAttribute("aria-label", "Glossary");
+    dr.innerHTML = `<div class="between"><b class="ih">${icon("book")} Glossary</b><button class="ib" id="glClose" type="button" aria-label="Close">${icon("x")}</button></div>${glControls("gd", drawerState)}<div id="gdList" class="gllist"></div>`;
+    $("#app").appendChild(dr);
+    $("#glClose").onclick = () => { drawerState.open = false; drawGlossaryFab(); };
+    bindGl(dr, "gd", drawerState, full => { if (full) { dr.remove(); drawGlossaryFab(); } else $("#gdList").innerHTML = glListHTML(drawerState.q, drawerState.mode, drawerState.scope); });
+    setTimeout(() => { const i = $("#gdQ"); if (i) i.focus(); }, 30);
+  }
+  $("#gdList").innerHTML = glListHTML(drawerState.q, drawerState.mode, drawerState.scope);
+}
+addEventListener("hashchange", () => setTimeout(drawGlossaryFab, 0));
+document.addEventListener("keydown", e => { if (e.key === "Escape" && drawerState.open) { drawerState.open = false; drawGlossaryFab(); } });
+
+// ── Memorize: flashcards with spaced repetition.
+// Each card sits in a box 0–6. Remembering it moves it up a box and pushes the next review further out;
+// forgetting drops it back to box 0 and it comes back in this same session.
+const SRS_DAYS = [0, 1, 2, 4, 8, 16, 32];
+const NEW_PER_DAY = 15;
+const srs = load(K.srs, {});
+const saveSrs = () => save(K.srs, srs);
+const DAY_MS = 864e5;
+const strHash = s => { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36); };
+
+// Cards made from your own notes: each bolded phrase becomes a fill-in-the-blank.
+function noteCards(sec) {
+  if (!sec || !sec.html) return [];
+  const box = document.createElement("div"); box.innerHTML = sec.html;
+  const out = [], seenTxt = new Set();
+  box.querySelectorAll("li, p, td, .cb").forEach(el => {
+    if (el.querySelector("li, p, table") || el.closest("pre")) return;
+    const full = el.textContent.replace(/\s+/g, " ").trim();
+    if (full.length < 25 || full.length > 260) return;
+    [...el.querySelectorAll("b, strong")].forEach(b => {
+      const ans = b.textContent.replace(/\s+/g, " ").trim().replace(/[:.]$/, "");
+      if (ans.length < 2 || ans.length > 60 || ans.length > full.length * .7) return;
+      const key = full + "|" + ans; if (seenTxt.has(key)) return; seenTxt.add(key);
+      const i = full.indexOf(ans); if (i < 0) return;
+      const front = full.slice(0, i) + "▁▁▁▁▁" + full.slice(i + ans.length);
+      out.push({ id: "n:" + sec.id + ":" + strHash(key), deck: "notes", day: +sec.day, sec: sec.id, front, back: ans, full });
+    });
+  });
+  return out.slice(0, 40);
+}
+// The 🧠 tips from your notes (the yellow callouts), to reread.
+function memoryTips(secs) {
+  const out = [];
+  secs.forEach(s => { const box = document.createElement("div"); box.innerHTML = s.html; box.querySelectorAll(".callout.tip .cb").forEach(cb => out.push({ s, html: cb.innerHTML })); });
+  return out;
+}
+const glCards = () => GLOSSARY.map((g, i) => g.a
+  ? { id: "a:" + g.k, deck: "acr", day: g.day, front: g.k, back: g.x, more: g.d, typeable: true }
+  : { id: "t:" + g.k, deck: "term", day: g.day, front: g.d, back: g.k, prompt: "Which term is this?" });
+const DECKS = [["notes", "My notes", "Fill in the blank from what you wrote", "pencil"], ["acr", "Acronyms", "What does it stand for?", "key"], ["term", "Key terms", "Name the term from its meaning", "book"]];
+function cardPool(decks, secIds) {
+  const md = maxStudyDay();
+  const secs = NOTES.filter(s => secIds ? secIds.includes(s.id) : (passed.has(s.id) || isUnlocked(s)) && +s.day <= md);
+  let all = [];
+  if (decks.includes("notes")) secs.forEach(s => all.push(...noteCards(s)));
+  if (!secIds) all.push(...glCards().filter(c => decks.includes(c.deck) && c.day <= md));
+  return all;
+}
+const isDue = c => { const r = srs[c.id]; return r && r.due <= Date.now(); };
+const isNew = c => !srs[c.id];
+const newToday = () => { const t = today(); return Object.values(srs).filter(r => r.first === t).length; };
+function srsCounts(pool) { const due = pool.filter(isDue).length, fresh = pool.filter(isNew).length; return { due, fresh, learned: pool.filter(c => srs[c.id] && srs[c.id].b >= 4).length, total: pool.length }; }
+function srsGrade(c, g) {
+  const r = srs[c.id] || { b: 0, first: today(), n: 0, miss: 0 };
+  r.n++;
+  if (g === "again") { r.b = 0; r.miss++; r.due = Date.now() + 60e3; }
+  else { r.b = Math.min(6, Math.max(1, r.b + (g === "easy" ? 2 : g === "good" ? 1 : 0))); const d = SRS_DAYS[r.b] * (g === "hard" ? .5 : 1); r.due = Date.now() + Math.max(.5, d) * DAY_MS; }
+  r.at = Date.now(); srs[c.id] = r; saveSrs();
+}
+// Loose answer check for typed acronyms: most of the important words must be there.
+function closeEnough(typed, answer) {
+  const words = s => s.toLowerCase().replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter(w => w.length > 2 && !["and", "the", "for", "with"].includes(w));
+  const want = words(answer), got = new Set(words(typed));
+  if (!want.length) return typed.trim().toLowerCase() === answer.toLowerCase();
+  return want.filter(w => got.has(w) || [...got].some(x => x.length > 3 && (w.startsWith(x) || x.startsWith(w)))).length / want.length >= .75;
+}
+
+route(/^\/memorize$/, () => {
+  const sel = settings.memDecks && settings.memDecks.length ? settings.memDecks : ["notes", "acr", "term"];
+  const pool = cardPool(sel), c = srsCounts(pool), left = Math.max(0, NEW_PER_DAY - newToday());
+  const per = DECKS.map(([k]) => [k, srsCounts(cardPool([k]))]);
+  const tips = memoryTips(NOTES.filter(s => passed.has(s.id) || isUnlocked(s)));
+  view.innerHTML = `<h1 class="ih">${icon("bulb")} Memorize</h1>
+  <p class="muted">Flashcards that come back right before you'd forget them. Cards you know come back less often (1, 2, 4, 8, 16, then 32 days). Cards you miss come back today. A few minutes every day works much better than cramming.</p>
+  <div class="grid g3">
+    <div class="card tile"><div class="n">${c.due}</div><div class="l">Due for review now</div></div>
+    <div class="card tile"><div class="n">${Math.min(left, c.fresh)}</div><div class="l">New cards today (of ${c.fresh} not started)</div></div>
+    <div class="card tile"><div class="n">${c.learned}/${c.total}</div><div class="l">Cards locked in (seen and remembered 4+ times)</div></div></div>
+  <div class="card" style="margin-top:14px"><h2 style="margin-top:0">Decks</h2>
+    <div class="list">${DECKS.map(([k, name, sub, ic]) => { const x = per.find(p => p[0] === k)[1]; return `<label class="li"><span class="row" style="gap:10px"><input type="checkbox" data-deck="${k}"${sel.includes(k) ? " checked" : ""}>${icon(ic)}<span><b>${name}</b><div class="hint">${sub} · ${x.total} cards · ${x.due} due</div></span></span><span class="muted">${x.learned}/${x.total}<span class="meter"><div style="width:${x.total ? x.learned / x.total * 100 : 0}%"></div></span></span></label>`; }).join("")}</div>
+    <div class="row" style="margin-top:14px"><button class="btn" id="memGo" ${c.due || (left && c.fresh) ? "" : "disabled"}>${icon("play")} ${c.due || (left && c.fresh) ? `Start today's review (${c.due + Math.min(left, c.fresh)} cards)` : "All done for today"}</button>
+      <button class="btn ghost" id="memCram">Cram all of them now</button></div>
+    <p class="hint">Cards only cover Days 1–${maxStudyDay()} (what you've unlocked). "Cram" shows every card in random order and still updates your schedule.</p></div>
+  <div class="card" style="margin-top:14px"><h2 style="margin-top:0">Memorize one section</h2><p class="hint" style="margin-top:0">Fill-in-the-blank cards made from the bold words in that section's notes.</p>
+    <div class="list">${noteDays().filter(([d]) => +d <= maxStudyDay()).map(([d, n]) => NOTES.filter(s => s.day == d && (passed.has(s.id) || isUnlocked(s))).map(s => { const k = noteCards(s), x = srsCounts(k); return k.length ? `<a class="li" href="#/memorize/${s.id}"><span><span class="faint">Day ${d} ·</span> ${esc(s.title)}</span><span class="muted">${x.learned}/${x.total} locked in</span></a>` : ""; }).join("")).join("")}</div></div>
+  ${tips.length ? `<div class="card" style="margin-top:14px"><h2 style="margin-top:0">${icon("bulb")} Memory tricks from your notes</h2><p class="hint" style="margin-top:0">Picture these. A silly image sticks better than a definition.</p>
+    <div class="tips">${tips.map(t => `<div class="callout tip"><span class="ci">${icon("bulb")}</span><div class="cb">${t.html}<div class="hint"><a href="#/notes/${t.s.id}">Day ${t.s.day} · ${esc(t.s.title)}</a></div></div></div>`).join("")}</div></div>` : ""}
+  <div class="card" style="margin-top:14px"><h2 style="margin-top:0">How to remember more</h2><ul class="rules">
+    <li>${icon("timer")} <b>Little and often.</b> 10 minutes a day beats 2 hours once a week. Do your due cards first.</li>
+    <li>${icon("target")} <b>Say the answer before you flip.</b> Struggling to recall is what builds memory. Rereading feels productive but sticks less.</li>
+    <li>${icon("pencil")} <b>Type it out.</b> For acronyms, type the full words (the app checks you). Writing beats recognizing.</li>
+    <li>${icon("bulb")} <b>Make it weird.</b> Link a term to a picture or story (NACL = neighborhood gate, security group = front door).</li>
+    <li>${icon("chat")} <b>Teach it.</b> Explain a section out loud, or to the tutor, as if to a friend. Gaps show up fast.</li>
+    <li>${icon("check")} <b>Sleep on it.</b> Review before bed and again the next morning.</li></ul></div>`;
+  $$("[data-deck]").forEach(b => b.onchange = () => { const v = $$("[data-deck]").filter(x => x.checked).map(x => x.dataset.deck); setSetting("memDecks", v.length ? v : ["notes"]); router(); });
+  $("#memGo").onclick = () => runCards(sessionCards(pool), "Today's review");
+  $("#memCram").onclick = () => runCards(shuffle(pool.slice()), "Cram session");
+});
+route(/^\/memorize\/([\w-]+)$/, id => {
+  const s = SECTION[id]; if (!s || !(passed.has(s.id) || isUnlocked(s))) { location.hash = "#/memorize"; return; }
+  const cards = noteCards(s); if (!cards.length) { location.hash = "#/memorize"; return; }
+  runCards([...cards.filter(c => isDue(c) || isNew(c)), ...cards.filter(c => !isDue(c) && !isNew(c))], "Memorize · " + s.title, s);
+});
+function sessionCards(pool) {
+  const due = shuffle(pool.filter(isDue)).sort((a, b) => srs[a.id].due - srs[b.id].due);
+  const fresh = pool.filter(isNew).sort((a, b) => a.day - b.day || (a.deck === "notes" ? -1 : 1)).slice(0, Math.max(0, NEW_PER_DAY - newToday()));
+  return [...due, ...shuffle(fresh)];
+}
+function runCards(queue, label, sec) {
+  if (!queue.length) { location.hash = "#/memorize"; return; }
+  let i = 0, flipped = false, typed = null, right = 0, again = 0;
+  const total = queue.length;
+  const draw = () => {
+    const c = queue[i];
+    if (!c) {
+      view.innerHTML = `<div class="card memdone"><div class="bigic">${icon("check")}</div><h1>Done!</h1><p class="muted">${right} remembered · ${again} to practice again. ${again ? "The ones you missed come back soon." : "Great job."}</p>
+        <div class="row" style="justify-content:center"><a class="btn" href="#/memorize">Back to Memorize</a>${sec ? `<a class="btn ghost" href="#/notes/${sec.id}">Back to the notes</a>` : ""}</div></div>`;
+      return;
+    }
+    const deckName = DECKS.find(d => d[0] === c.deck)[1];
+    view.innerHTML = `<div class="between"><a href="#/memorize">‹ Memorize</a><span class="hint">${esc(label)} · ${Math.min(i + 1, queue.length)} of ${queue.length}${queue.length > total ? ` (${queue.length - total} repeats)` : ""}</span></div>
+      <div class="prog" style="margin:10px 0 16px"><div style="width:${i / queue.length * 100}%"></div></div>
+      <div class="card flash ${flipped ? "flipped" : ""}">
+        <div class="hint">${esc(deckName)} · Day ${c.day}${isNew(c) ? " · <b>new</b>" : ""}</div>
+        <div class="fq ${c.deck === "acr" ? "big" : ""}">${esc(c.front)}</div>
+        ${c.prompt && !flipped ? `<div class="hint">${esc(c.prompt)}</div>` : ""}
+        ${!flipped ? (c.typeable ? `<form id="fType" class="row" style="margin-top:16px"><input id="fIn" placeholder="Type what it stands for…" autocomplete="off" style="flex:1"><button class="btn" type="submit">Check</button><button class="btn ghost" type="button" id="fShow">Show answer</button></form>`
+          : `<div class="row" style="margin-top:18px"><button class="btn" id="fShow">Show answer <span class="kbd">Space</span></button></div><p class="hint">Say your answer out loud first, then flip.</p>`)
+        : `<div class="fa">${typed != null ? `<div class="${closeEnough(typed, c.back) ? "ok" : "no"}">${icon(closeEnough(typed, c.back) ? "check" : "x")} You typed: ${esc(typed || "(nothing)")}</div>` : ""}
+            <div class="fans">${esc(c.back)}</div>${c.more ? `<div class="muted">${esc(c.more)}</div>` : ""}${c.full ? `<div class="muted">${esc(c.full)}</div>` : ""}
+            ${c.sec ? `<a class="hint" href="#/notes/${c.sec}">Open the notes ›</a>` : ""}</div>
+          <div class="hint" style="margin-top:14px">How well did you remember it?</div>
+          <div class="grades4">${[["again", "Forgot", "1"], ["hard", "Hard", "2"], ["good", "Got it", "3"], ["easy", "Easy", "4"]].map(([g, l, k]) => `<button class="btn ${g === "again" ? "ghost bad" : g === "good" ? "" : "ghost"}" data-gr="${g}">${l} <span class="kbd">${k}</span><div class="hint">${nextLabel(c, g)}</div></button>`).join("")}</div>`}
+      </div>`;
+    const show = () => { flipped = true; draw(); };
+    const sb = $("#fShow"); if (sb) sb.onclick = show;
+    const f = $("#fType"); if (f) { $("#fIn").focus(); f.onsubmit = e => { e.preventDefault(); typed = $("#fIn").value; show(); }; }
+    $$("[data-gr]").forEach(b => b.onclick = () => rate(b.dataset.gr));
+  };
+  const rate = g => {
+    const c = queue[i]; srsGrade(c, g);
+    if (g === "again") { again++; queue.push(c); } else right++;
+    i++; flipped = false; typed = null; draw();
+  };
+  const onKey = e => {
+    if (!location.hash.startsWith("#/memorize") || !document.contains(view)) return;
+    if (e.target.tagName === "INPUT") return;
+    if (!flipped && (e.key === " " || e.key === "Enter")) { e.preventDefault(); const b = $("#fShow"); if (b) b.click(); }
+    else if (flipped && ["1", "2", "3", "4"].includes(e.key)) rate(["again", "hard", "good", "easy"][+e.key - 1]);
+  };
+  document.addEventListener("keydown", onKey);
+  addEventListener("hashchange", () => document.removeEventListener("keydown", onKey), { once: true });
+  draw();
+}
+function nextLabel(c, g) {
+  if (g === "again") return "again in a minute";
+  const r = srs[c.id] || { b: 0 }, b = Math.min(6, Math.max(1, r.b + (g === "easy" ? 2 : g === "good" ? 1 : 0)));
+  const d = Math.max(.5, SRS_DAYS[b] * (g === "hard" ? .5 : 1));
+  return d < 1 ? "later today" : d === 1 ? "tomorrow" : `in ${Math.round(d)} days`;
+}
+function memoryCardHTML() {
+  const pool = cardPool(settings.memDecks && settings.memDecks.length ? settings.memDecks : ["notes", "acr", "term"]);
+  const c = srsCounts(pool), n = c.due + Math.min(Math.max(0, NEW_PER_DAY - newToday()), c.fresh);
+  return `<a class="card reportcard" href="#/memorize"><div class="row" style="gap:16px"><div class="bigletter">${icon("bulb")}</div>
+    <div style="flex:1"><div class="hint">Memorize · ${c.learned}/${c.total} cards locked in</div><h2 style="margin:2px 0">${n ? `${n} flashcards waiting today` : "Flashcards done for today"}</h2>
+    <div class="muted" style="font-size:.9rem">${n ? "About " + Math.max(1, Math.round(n * .25)) + " minutes. Do them every day so it sticks." : "Come back tomorrow. Short daily reviews beat cramming."}</div></div><span class="hint">Start ›</span></div></a>`;
+}
 
 // ═════════════════════════ settings ═════════════════════════
 // Toggles use Safari's native <input type="checkbox" switch>: on Apple devices they render as
@@ -1474,7 +1751,7 @@ function finishExam(reason) {
   if (attempt.scaled >= PASS) { const r = $(".report"); if (r) r.insertAdjacentHTML("beforeend", levelUpHTML(lv0)); setTimeout(celebrate, 300); }
 }
 
-// ═════════════════════════ operator: attributes, loadout, roadmap ═════════════════════════
+// ═════════════════════════ domain attributes + course roadmap ═════════════════════════
 // Each SY0-701 domain is an attribute. It rises as you answer questions from its objectives
 // correctly (practice, section quizzes, and exams), so practice is how you "upgrade" it.
 const DOMAINS = [
@@ -1507,128 +1784,6 @@ function attributes() {
 }
 
 // Cosmetic options. "need" = an attribute level that unlocks the item.
-// Character creator options (models in /models, built by operator3d.js).
-// Swatch rows are plain color lists; chip rows are [value, label, need]. "need" = an attribute level that unlocks it.
-const OP_OPTS = {
-  species: [["human", "Human"], ["elf", "Elf"], ["orc", "Orc"], ["robot", "Robot"]],
-  body: [["m", "Male"], ["f", "Female"]],
-  height: [["0.92", "Short"], ["1", "Average"], ["1.07", "Tall"]],
-  skin: ["#f3d2b8", "#e5b58f", "#c99b78", "#a8683f", "#7c4a2a", "#4e2c19", "#ffffff", "#9fc27a", "#8fb2e0", "#b28be0"],
-  eyes: ["#4a2f1d", "#2d6a8f", "#3f7a3a", "#7a7a7a", "#c9a227", "#9b1c2e"],
-  beard: [["none", "None"], ["full", "Full beard"]],
-  hair: [["none", "Bald"], ["buzzed", "Buzz cut"], ["parted", "Side part"], ["long", "Long"], ["buns", "Space buns"], ["locs", "Long locs"], ["locs_short", "Short locs"], ["locs_up", "Locs up"], ["afro", "Afro"], ["native", "Elf/Orc style"]],
-  hairColor: ["#0d0d0d", "#24180f", "#4a2d18", "#8a5a2b", "#d9b46a", "#b8b8b8", "#c2402f", "#3b6fd6", "#d14fa8"],
-  top: [["none", "None"], ["tank", "Tank top"], ["tee", "T-shirt"], ["long", "Long sleeve"], ["jacket", "Jacket"]],
-  topColor: ["#2e3542", "#1c1f24", "#3f4a2f", "#6b5a44", "#2f4a63", "#5a2330", "#e4e4e4", "#ef2d3a"],
-  pants: [["none", "None"], ["shorts", "Shorts"], ["pants", "Pants"]],
-  pantsColor: ["#2a2f36", "#3f4a2f", "#5c5246", "#1c1f24", "#3c4f63", "#c8b89a"],
-  shoes: ["#1b1d21", "#5c4632", "#e8e8e8", "#7a1f25"],
-  vest: [["none", "None"], ["rig", "Chest rig", { fund: 20 }], ["carrier", "Plate carrier", { threat: 20 }]],
-  vestColor: ["#4f5a3c", "#6b5a44", "#2a2d33", "#3c4f63", "#7a7f86", "#8a3a2e"],
-  head: [["none", "None"], ["beanie", "Beanie"], ["hood", "Hood"], ["helmet", "Tactical helmet", { fund: 40 }]],
-  headColor: ["#2a2d33", "#4f5a3c", "#6b5a44", "#7a1f25", "#e4e4e4"],
-  eyewear: [["none", "None"], ["glasses", "Glasses"], ["shades", "Shades", { threat: 25 }], ["visor", "HUD visor", { arch: 40 }]],
-  accent: ["#ef2d3a", "#ff8a1f", "#f5c542", "#3ddc84", "#2bb3ff", "#8b5cf6", "#ff4fa3"],
-  aura: [["none", "None"], ["accent", "Accent glow", { ovr: 40 }], ["gold", "Gold aura", { ovr: 60 }], ["diamond", "Diamond aura", { ovr: 90 }]],
-  pose: [["idle", "Idle"], ["talk", "Talking"], ["pistol", "Sidearm ready", { ops: 30 }], ["sword", "Blade stance", { threat: 30 }], ["crouch", "Crouch"], ["sit", "Sit"], ["dance", "Dance"], ["spell", "Casting", { ovr: 50 }]],
-};
-const OP_TABS = [["Character", ["species", "body", "height"]], ["Face", ["skin", "eyes", "brows", "beard"]], ["Hair", ["hair", "hairColor"]],
-  ["Outfit", ["top", "topColor", "pants", "pantsColor", "shoes", "gloves"]], ["Gear", ["vest", "vestColor", "head", "headColor", "eyewear"]], ["Style", ["pose", "accent", "aura"]]];
-const OP_LABEL = { species: "Species", body: "Body", height: "Height", skin: "Skin (white = the model's natural color)", eyes: "Eye color", brows: "Eyebrows", beard: "Facial hair", hair: "Style",
-  hairColor: "Color", top: "Top", topColor: "Top color", pants: "Bottoms", pantsColor: "Bottoms color", shoes: "Shoes", gloves: "Gloves", vest: "Vest", vestColor: "Vest color",
-  head: "Headgear", headColor: "Headgear color", eyewear: "Eyewear", accent: "Accent lights", aura: "Aura", pose: "Pose" };
-const needText = need => Object.entries(need).map(([k, v]) => `${k === "ovr" ? "Overall" : DOMAINS.find(d => d.key === k).name} ${v}`).join(", ");
-const isOpen = (need, A) => !need || Object.entries(need).every(([k, v]) => (k === "ovr" ? A.ovr : A.by[k]) >= v);
-const opCfg = () => ({ ...(settings.operator || {}) });
-
-let operatorMod = null;
-const loadOperator = () => operatorMod ||= import("./operator3d.js");
-
-function radarSVG(A) {
-  const R = 100, cx = 140, cy = 132, n = A.doms.length;
-  const pt = (i, r) => { const a = -Math.PI / 2 + i * 2 * Math.PI / n; return [cx + Math.cos(a) * r, cy + Math.sin(a) * r]; };
-  const poly = r => A.doms.map((_, i) => pt(i, r).join(",")).join(" ");
-  const val = A.doms.map((d, i) => pt(i, Math.max(4, d.v) / 100 * R).join(",")).join(" ");
-  return `<svg class="radar" viewBox="0 0 280 270" role="img" aria-label="Attribute chart">
-    ${[25, 50, 75, 100].map(p => `<polygon points="${poly(p / 100 * R)}" class="rg"/>`).join("")}
-    ${A.doms.map((_, i) => `<line x1="${cx}" y1="${cy}" x2="${pt(i, R)[0]}" y2="${pt(i, R)[1]}" class="rg"/>`).join("")}
-    <polygon points="${val}" class="rv"/>
-    ${A.doms.map((d, i) => { const [x, y] = pt(i, R + 22); return `<g transform="translate(${x - 13},${y - 13})"><circle cx="13" cy="13" r="15" class="rbg" style="stroke:${tierOf(d.v).col}"/><svg x="3" y="3" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[d.ic] || ""}</svg></g>`; }).join("")}
-  </svg>`;
-}
-
-function operatorCardHTML(A) {
-  const t = tierOf(A.ovr);
-  return `<div class="card opcard">
-    <div class="opstage"><div id="opView" class="opview"><div class="opload"><span class="spin"></span> Loading your operator…</div></div>
-      <div class="ovr" style="--tc:${t.col}"><div class="ovrn">${A.ovr}</div><div class="ovrl">OVR</div><div class="ovrt">${t.name}</div></div>
-      <div class="ophint hint">Drag to turn</div><div class="opbusy" id="opBusy" hidden><span class="spin"></span> Dressing your operator…</div></div>
-    <div class="opstats">
-      <div class="between"><h2 style="margin:0">Attributes</h2><span class="hint">One per exam domain</span></div>
-      ${radarSVG(A)}
-      <div class="attrs">${A.doms.map(d => { const tt = tierOf(d.v); return `<div class="attr${d.open ? "" : " locked"}">
-        <div class="aic" style="color:${tt.col}">${icon(d.ic)}</div>
-        <div class="abody"><div class="between"><b>${esc(d.name)}</b><span class="aval">${d.v}<span class="faint"> · ${tt.name}</span></span></div>
-          <div class="abar"><div style="width:${d.v}%;background:${tt.col}"></div></div>
-          <div class="hint">${esc(d.full)} · ${d.w}% of the exam</div></div>
-        ${d.open ? `<a class="btn ghost sm" href="#/train/${d.key}">${icon("bolt")} Train</a>` : `<span class="tag" title="Unlocks when your notes reach this domain">${icon("lock")} Locked</span>`}</div>`; }).join("")}</div>
-    </div>
-  </div>`;
-}
-
-function loadoutHTML(A, tab) {
-  const c = { ...opCfgDefaults(), ...opCfg() };
-  const [, keys] = OP_TABS.find(([n]) => n === tab);
-  return `<div class="seg optabs">${OP_TABS.map(([n]) => `<button type="button" data-tab="${n}" aria-pressed="${n === tab}">${n}</button>`).join("")}</div>
-    ${keys.map(k => {
-      const opts = OP_OPTS[k];
-      if (!opts) return `<label class="setrow"><div>${OP_LABEL[k]}</div><input type="checkbox" switch data-op="${k}"${c[k] ? " checked" : ""}></label>`;
-      if (typeof opts[0] === "string") return `<div class="oprow"><div class="hint">${OP_LABEL[k]}</div><div class="row">${opts.map(col => `<button type="button" class="swatch" data-op="${k}" data-v="${col}" aria-pressed="${c[k] === col}" style="background:${col}" aria-label="${col}"></button>`).join("")}</div></div>`;
-      return `<div class="oprow"><div class="hint">${OP_LABEL[k]}</div><div class="row">${opts.map(([v, l, need]) => { const ok = isOpen(need, A);
-        return `<button type="button" class="chip${ok ? "" : " lockedchip"}" data-op="${k}" data-v="${v}" aria-pressed="${String(c[k]) === v}"${ok ? "" : ` disabled title="Unlocks at ${esc(needText(need))}"`}>${ok ? "" : icon("lock") + " "}${esc(l)}${ok ? "" : `<span class="need">${esc(needText(need))}</span>`}</button>`; }).join("")}</div></div>`;
-    }).join("")}`;
-}
-let OP_DEFAULTS = null;
-const opCfgDefaults = () => OP_DEFAULTS || {};
-
-// Put the operator + attributes + loadout into the profile page.
-function mountOperatorSection(slot) {
-  const A = attributes();
-  let tab = "Character";
-  slot.innerHTML = operatorCardHTML(A) + `<div class="card" style="margin-top:14px"><div class="between"><h2 style="margin:0">Loadout</h2>
-      <div class="row"><button class="btn ghost" id="opSnap" type="button">${icon("user")} Use as profile picture</button><button class="btn ghost" id="opReset" type="button">Reset</button></div></div>
-      <p class="hint" style="margin-top:6px">Some gear is locked. Raise the attribute shown on it by practicing that domain, and it unlocks.</p>
-      <div id="opLoad"></div><p class="hint" id="opMsg"></p></div>`;
-  let viewer = null;
-  const drawLoad = () => {
-    $("#opLoad").innerHTML = loadoutHTML(A, tab);
-    $$("#opLoad [data-tab]").forEach(b => b.onclick = () => { tab = b.dataset.tab; drawLoad(); });
-    $$("#opLoad [data-op]").forEach(b => {
-      const k = b.dataset.op;
-      const apply = v => { if (k === "height") v = +v; const cfg = { ...opCfg(), [k]: v }; settings.operator = cfg; setSetting("operator", cfg); viewer && viewer.update({ ...opCfgDefaults(), ...cfg }); drawLoad(); };
-      if (b.type === "checkbox") b.onchange = () => apply(b.checked); else b.onclick = () => apply(b.dataset.v);
-    });
-  };
-  drawLoad();
-  $("#opReset").onclick = () => { setSetting("operator", {}); viewer && viewer.update(opCfgDefaults()); drawLoad(); };
-  $("#opSnap").onclick = () => {
-    if (!viewer) return;
-    const data = viewer.snapshot();
-    if (!SAFE_IMG.test(data)) { $("#opMsg").textContent = "Couldn't take the picture on this device."; return; }
-    settings.avatarImg = data; setSetting("avatar", "upload"); drawWho();
-    $("#opMsg").textContent = "Saved. Your operator is now your profile picture.";
-    const big = $(".bigav"); if (big) big.innerHTML = avatarHTML(settings, 120);
-  };
-  loadOperator().then(m => {
-    OP_DEFAULTS = m.DEFAULT_OPERATOR; drawLoad();
-    const el = $("#opView"); if (!el) return;
-    el.innerHTML = "";
-    const busy = b => { const x = $("#opBusy"); if (x) x.hidden = !b; };
-    try { viewer = m.mountOperator(el, { ...m.DEFAULT_OPERATOR, ...opCfg() }, { onLoading: busy, onError: () => { busy(false); const x = $("#opMsg"); if (x) x.textContent = "Part of the character couldn't load. Check your connection and try again."; } }); }
-    catch { el.innerHTML = `<div class="opload">3D isn't available in this browser (WebGL is off).</div>`; }
-  }).catch(() => { const el = $("#opView"); if (el) el.innerHTML = `<div class="opload">The 3D view couldn't load. Check your connection and refresh.</div>`; });
-}
-
 // Train an attribute: a 15-question drill on that domain, weakest questions first.
 route(/^\/train\/(\w+)$/, key => {
   const d = DOMAINS.find(x => x.key === key); if (!d) { location.hash = "#/profile"; return; }
@@ -1827,4 +1982,5 @@ const tutor = makeTutor({
 // ═════════════════════════ go ═════════════════════════
 applySettings();
 router();
+drawGlossaryFab();
 };

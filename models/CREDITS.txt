@@ -1,5 +1,0 @@
-3D models used by the operator profile (all CC0 / public domain):
-- Characters, hair, animations: Quaternius (quaternius.com), "Universal Base Characters", "Universal Animation Library" and hair packs. CC0 1.0.
-- Robot: "RobotExpressive" by Tomás Laulhé (with modifications by Don McCurdy), CC0 1.0, from the three.js examples.
-Locs and afro hair, clothing and gear are generated in code by src/operator3d.js.
-Engine: three.js (MIT License).
